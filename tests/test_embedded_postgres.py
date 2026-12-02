@@ -19,7 +19,9 @@ import os
 
 def _check_sqlalchemy_works(srv : embedded_postgres.PostgresServer):
     database_name = 'testdb'
-    uri = srv.get_uri(database_name)
+    # get_uri() is a plain libpq URI on purpose; the driver is the test's choice. Name the one the
+    # `test` extra installs: SQLAlchemy 2.1 maps a bare postgresql:// to psycopg (3), not psycopg2.
+    uri = sa.engine.make_url(srv.get_uri(database_name)).set(drivername='postgresql+psycopg2')
 
     if not database_exists(uri):
         create_database(uri)
