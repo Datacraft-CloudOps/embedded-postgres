@@ -314,7 +314,7 @@ $(INSTALL_PREFIX)/share/extension/ip4r.control: ip4r-src/Makefile $(INSTALL_PREF
 	# MinGW's headers have no ffs(); GCC's __builtin_ffs is the same function.
 	# Every header that uses it (ip4r_funcs.h, ip6r_funcs.h, ...) is patched.
 	if [ -n "$(IS_MSYS)" ]; then \
-		for h in ip4r-src/*.h; do \
+		for h in ip4r-src/*.h ip4r-src/*.c; do \
 			sed -i.bak 's/\([^_A-Za-z0-9]\)ffs(/\1__builtin_ffs(/g' "$$h"; \
 		done; \
 	fi
