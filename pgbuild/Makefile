@@ -160,11 +160,11 @@ AGE_LIB := age.so
 endif
 
 # AGE does not compile under MinGW as shipped: its bison tokens STRING and
-# CHAR collide with the STRING/CHAR typedefs in winnt.h, DELETE is a macro
-# there, and cypher_gram.y uses `uint`, which POSIX provides and MinGW does
-# not. Rename the three tokens (grammar, cypher_parser.c's type_map and the
-# keyword list must agree) and spell the type out. Idempotent seds, applied
-# only on Windows.
+# CHAR collide with the STRING/CHAR typedefs in winnt.h, DELETE/IN/CALL/
+# OPTIONAL are macros in winnt.h/rpcndr.h, and cypher_gram.y uses `uint`,
+# which POSIX provides and MinGW does not. Rename the tokens (grammar,
+# cypher_parser.c's type_map and the keyword list must agree) and spell the
+# type out. Idempotent seds, applied only on Windows.
 ifeq ($(IS_MSYS),1)
 $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
 	sed -i.bak \
@@ -175,10 +175,26 @@ $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/post
 		-e 's/| DELETE /| AGE_DELETE /' \
 		-e 's/^    | STRING$$/    | AGE_STRING/' \
 		-e 's/    uint nlen = 0;/    unsigned int nlen = 0;/' \
+		-e 's/^                 CALL CASE/                 AGE_CALL CASE/' \
+		-e 's/^                 IN IS/                 AGE_IN IS/' \
+		-e 's/OPERATOR OPTIONAL OR/OPERATOR AGE_OPTIONAL OR/' \
+		-e 's/^%nonassoc IN IS/%nonassoc AGE_IN IS/' \
+		-e 's/^    CALL expr_func_norm/    AGE_CALL expr_func_norm/' \
+		-e 's/| CALL expr_var/| AGE_CALL expr_var/' \
+		-e 's/| CALL expr_func_norm YIELD/| AGE_CALL expr_func_norm YIELD/g' \
+		-e 's/^    OPTIONAL$$/    AGE_OPTIONAL/' \
+		-e 's/ IN expr/ AGE_IN expr/g' \
+		-e 's/| CALL       {/| AGE_CALL       {/' \
+		-e 's/| IN         {/| AGE_IN         {/' \
+		-e 's/| OPTIONAL   {/| AGE_OPTIONAL   {/' \
 		$(AGE_DIR)/src/backend/parser/cypher_gram.y
 	sed -i.bak -e 's/^        STRING,/        AGE_STRING,/' -e 's/^        CHAR,/        AGE_CHAR,/' \
 		$(AGE_DIR)/src/backend/parser/cypher_parser.c
-	sed -i.bak 's/PG_KEYWORD("delete", DELETE,/PG_KEYWORD("delete", AGE_DELETE,/' \
+	sed -i.bak \
+		-e 's/PG_KEYWORD("delete", DELETE,/PG_KEYWORD("delete", AGE_DELETE,/' \
+		-e 's/PG_KEYWORD("call", CALL,/PG_KEYWORD("call", AGE_CALL,/' \
+		-e 's/PG_KEYWORD("in", IN,/PG_KEYWORD("in", AGE_IN,/' \
+		-e 's/PG_KEYWORD("optional", OPTIONAL,/PG_KEYWORD("optional", AGE_OPTIONAL,/' \
 		$(AGE_DIR)/src/include/parser/cypher_kwlist.h
 	rm -f $(AGE_DIR)/src/backend/parser/cypher_gram.y.bak \
 		$(AGE_DIR)/src/backend/parser/cypher_parser.c.bak \
@@ -566,12 +582,14 @@ $(BOOST_TARBALL):
 # libs/<library>/include/boost, and only `b2 headers` (which needs a working
 # b2 build, awkward on Git Bash) assembles the flat boost/ tree FindBoost
 # expects. Copying the per-library include trees together is the same thing
-# without the bootstrap step.
+# without the bootstrap step. find (not a libs/*/ glob) because some
+# libraries nest: libs/numeric/conversion/include/boost holds the
+# boost/numeric/conversion headers pgRouting's geometry headers include.
 $(BOOST_DIR)/.headers: $(BOOST_TARBALL)
 	tar xJf $(BOOST_TARBALL)
 	mkdir -p $(BOOST_DIR)/boost
-	for d in $(BOOST_DIR)/libs/*/include/boost; do \
-		[ -d "$$d" ] && cp -R "$$d/." "$(BOOST_DIR)/boost/"; \
+	find $(BOOST_DIR)/libs -type d -path '*/include/boost' | while read -r d; do \
+		cp -R "$$d/." "$(BOOST_DIR)/boost/"; \
 	done
 	touch $@
 
