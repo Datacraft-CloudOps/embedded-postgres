@@ -1,45 +1,61 @@
 #!/usr/bin/env bash
-# Make sure the PostgreSQL build prerequisites exist on this machine.
+# Make sure the build prerequisites exist on this machine.
 #
 # Since PostgreSQL 17 the release tarballs no longer carry pre-generated
 # parser/scanner sources, so Bison (>= 2.3) and Flex are required on every
-# platform, next to Perl and a C compiler.
+# platform, next to Perl and a C compiler. The geo stack adds CMake (GEOS,
+# PROJ, PostGIS, pgRouting, h3 are CMake projects), a C++ compiler (GEOS and
+# PROJ are C++) and unzip (the SQLite amalgamation PROJ needs is a zip).
 #
 #   Linux   — runs inside cibuildwheel's manylinux container (AlmaLinux 8 based
-#             for manylinux_2_28); bison/flex are not preinstalled there.
-#   macOS   — Xcode command line tools ship bison 2.3 and flex 2.6.
+#             for manylinux_2_28); bison/flex/cmake/unzip are not preinstalled
+#             there, and g++ arrives under the name gcc-c++ on dnf systems.
+#   macOS   — Xcode command line tools ship bison 2.3, flex 2.6 and clang++;
+#             cmake and unzip come from the runner image.
 #   Windows — handled in the workflow: winflexbison3 via Chocolatey, exported
 #             to configure as BISON=win_bison FLEX=win_flex.
 set -euo pipefail
 
-need=()
-for tool in "${BISON:-bison}" "${FLEX:-flex}" perl; do
-    command -v "$tool" >/dev/null 2>&1 || need+=("$tool")
+REQUIRED=(bison flex perl cmake unzip g++)
+
+missing=()
+for tool in "${REQUIRED[@]}"; do
+    case "$tool" in
+        bison) command -v "${BISON:-bison}" >/dev/null 2>&1 || missing+=(bison) ;;
+        flex)  command -v "${FLEX:-flex}" >/dev/null 2>&1 || missing+=(flex) ;;
+        *)     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool") ;;
+    esac
 done
 
-if [ ${#need[@]} -eq 0 ]; then
-    echo "prepare: bison, flex and perl present"
+if [ ${#missing[@]} -eq 0 ]; then
+    echo "prepare: bison, flex, perl, cmake, unzip and g++ present"
     exit 0
 fi
 
-echo "prepare: missing ${need[*]}"
+echo "prepare: missing ${missing[*]}"
+# dnf calls the C++ compiler gcc-c++; everywhere else the tool name is the
+# package name.
+dnf_pkg() { case "$1" in g++) echo gcc-c++ ;; *) echo "$1" ;; esac; }
+
 case "$(uname -s)" in
     Linux)
         if command -v dnf >/dev/null 2>&1; then
-            dnf install -y bison flex perl
+            packages=(); for tool in "${missing[@]}"; do packages+=("$(dnf_pkg "$tool")"); done
+            dnf install -y "${packages[@]}"
         elif command -v yum >/dev/null 2>&1; then
-            yum install -y bison flex perl
+            packages=(); for tool in "${missing[@]}"; do packages+=("$(dnf_pkg "$tool")"); done
+            yum install -y "${packages[@]}"
         elif command -v apt-get >/dev/null 2>&1; then
-            apt-get update && apt-get install -y bison flex perl
+            apt-get update && apt-get install -y "${missing[@]}"
         elif command -v apk >/dev/null 2>&1; then
-            apk add --no-cache bison flex perl
+            apk add --no-cache "${missing[@]}"
         else
             echo "prepare: no known package manager" >&2
             exit 1
         fi
         ;;
     Darwin)
-        echo "prepare: expected bison/flex/perl from the Xcode command line tools" >&2
+        echo "prepare: expected bison/flex/perl/clang++ from the Xcode command line tools" >&2
         exit 1
         ;;
     *)
@@ -48,5 +64,9 @@ case "$(uname -s)" in
         ;;
 esac
 
+for tool in "${REQUIRED[@]}"; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "prepare: $tool still missing" >&2; exit 1; }
+done
 bison --version | head -1
 flex --version | head -1
+cmake --version | head -1

@@ -96,7 +96,7 @@ jobs:
             src/embedded_postgres/pginstall
           key: ${{ runner.os }}-${{ runner.arch }}-postgres-${{ hashFiles('Makefile', 'pgbuild/Makefile', 'pgbuild/prepare.sh', '.github/workflows/build-and-test.yml') }}
 
-      - name: Build PostgreSQL and pgvector on the host
+      - name: Build PostgreSQL and the extensions on the host
         if: runner.os != 'Linux' && steps.restore-postgres.outputs.cache-hit != 'true'
         shell: bash
         run: make
@@ -114,6 +114,15 @@ jobs:
         env:
           CIBW_ARCHS: ${{ matrix.arch }}
         run: python -m cibuildwheel --output-dir wheelhouse
+
+      # Size is a budget, not a curiosity: PostGIS, GEOS and PROJ add tens of
+      # megabytes, and every platform pays for them. Print the number here so a
+      # regression shows up in the log of the platform that caused it.
+      - name: Wheel size
+        shell: bash
+        run: |
+          ls -l wheelhouse/
+          du -h wheelhouse/*.whl
 
       # Windows: a quick look at the shipped wheel outside cibuildwheel's venv.
       - name: Smoke-test the wheel (Windows)

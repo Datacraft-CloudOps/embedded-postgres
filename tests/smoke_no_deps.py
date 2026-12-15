@@ -43,14 +43,15 @@ def main() -> int:
         if "0.8" not in vector:
             print("pgvector did not load", file=sys.stderr)
             return 1
-        print(server.psql("create extension if not exists pg_stat_statements;").strip())
+        print(server.psql("create extension if not exists pg_stat_statements;", on_error_stop=True).strip())
         # Bundled tier-A extensions must at least create cleanly. pg_cron and
         # pg_stat_kcache additionally require shared_preload_libraries at
         # runtime, so for those we only assert the extension files shipped.
         for ext in ("hypopg", "pg_qualstats", "rum", "ip4r", "semver", "pgtap", "pg_partman"):
             out = server.psql(
                 f"create extension if not exists {ext};"
-                f" select extversion from pg_extension where extname = '{ext}';"
+                f" select extversion from pg_extension where extname = '{ext}';",
+                on_error_stop=True,
             )
             print(ext, out.strip().splitlines()[-1] if out.strip() else out)
             if "ERROR" in out:
@@ -58,7 +59,7 @@ def main() -> int:
                 return 1
         from embedded_postgres._commands import POSTGRES_BIN_PATH
 
-        ext_dir = POSTGRES_BIN_PATH.parent.parent / "share" / "extension"
+        ext_dir = POSTGRES_BIN_PATH.parent / "share" / "extension"
         for ext in ("pg_cron", "pg_stat_kcache"):
             if not (ext_dir / f"{ext}.control").exists():
                 print(f"{ext} extension files missing from wheel", file=sys.stderr)
@@ -70,12 +71,48 @@ def main() -> int:
             " create extension if not exists age;"
             " select create_graph('smoke_graph');"
             " select * from cypher('smoke_graph', $$ CREATE (:Smoke {name: 'age'}) $$) as (a agtype);"
-            " select * from cypher('smoke_graph', $$ MATCH (n:Smoke) RETURN n.name $$) as (name agtype);"
+            " select * from cypher('smoke_graph', $$ MATCH (n:Smoke) RETURN n.name $$) as (name agtype);",
+            on_error_stop=True,
         )
         print(age.strip())
         if "age" not in age:
             print("AGE cypher round-trip failed", file=sys.stderr)
             return 1
+        # Geo/utility extensions: CREATE EXTENSION plus one live query each.
+        # ST_Transform is the PROJ check -- proj.db has to ship, or it fails
+        # with "Cannot find proj.db"; pgr_dijkstra walks a two-node graph;
+        # h3 and pg_uuidv7 are pure function calls.
+        checks = [
+            (
+                "postgis",
+                "select ST_AsText(ST_Transform(ST_SetSRID(ST_Point(0, 0), 4326), 3857));",
+                "POINT(0 0)",
+            ),
+            (
+                "pgrouting",
+                "create temp table smoke_edges (id serial, source int, target int, cost float);"
+                " insert into smoke_edges (source, target, cost) values (1, 2, 1);"
+                " select string_agg(node::text, ',' order by seq)"
+                " from pgr_dijkstra('select id, source, target, cost from smoke_edges', 1, 2, false);",
+                "1,2",
+            ),
+            (
+                "h3",
+                "select h3_lat_lng_to_cell(point(-122.41795063018799, 37.775938728915946), 9);",
+                "8928308280fffff",
+            ),
+            (
+                "pg_uuidv7",
+                "select substring(uuid_generate_v7()::text, 15, 1);",
+                "7",
+            ),
+        ]
+        for ext, sql, expected in checks:
+            out = server.psql(f"create extension if not exists {ext};" + sql, on_error_stop=True)
+            print(ext, out.strip().splitlines()[-1] if out.strip() else out)
+            if expected not in out:
+                print(f"{ext} query failed: expected {expected!r} in {out!r}", file=sys.stderr)
+                return 1
         # The timezone database must be in the wheel: without it the server
         # knows only GMT and refuses "timezone = 'UTC'" (18.6.0/18.6.1 on Windows).
         kyiv = server.psql("set timezone to 'Europe/Kyiv'; select now() at time zone 'UTC' is not null;")

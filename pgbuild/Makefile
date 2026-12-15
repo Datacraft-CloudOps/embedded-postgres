@@ -13,8 +13,46 @@ PWD_NATIVE := $(shell cygpath -m "$$(pwd)" 2>/dev/null || pwd)
 INSTALL_PREFIX := $(PWD_NATIVE)/../src/embedded_postgres/pginstall/
 BUILD := $(shell pwd)/pgbuild/
 
+# True on Git Bash and on a plain MSYS prompt: both drive MinGW tools.
+IS_MSYS := $(if $(filter Msys,$(shell uname -o 2>/dev/null)),1,$(if $(filter MINGW%,$(shell uname -s | cut -c1-5)),1,))
+
+# Every CMake dependency has to use the same generator: on Windows CMake would
+# otherwise default to Visual Studio, whose MSVC-built DLLs cannot be loaded by
+# the MinGW postgres.exe. The MinGW Makefiles generator looks for
+# `mingw32-make` by name, which Git Bash does not ship; point it at the make
+# that is there instead.
+ifeq ($(IS_MSYS),1)
+CMAKE_GENERATOR := -G "MinGW Makefiles" -DCMAKE_MAKE_PROGRAM=$(shell command -v make)
+else
+CMAKE_GENERATOR :=
+endif
+
+# Debug symbols are a large share of what the build produces (postgres alone
+# carries ~1 MB of DWARF), and nothing in the wheel is meant to be debugged.
+# `strip -x` drops locals and debug info but keeps the external symbols
+# PostgreSQL resolves extension entry points through; --strip-unneeded is the
+# ELF equivalent. Strip rewrites the file, which invalidates the ad-hoc
+# signature arm64 requires, so sign again afterwards.
+define strip_binaries
+	if command -v strip >/dev/null 2>&1; then \
+		if [ "$$(uname -s)" = Darwin ]; then \
+			flags=-x; \
+		else \
+			flags=--strip-unneeded; \
+		fi; \
+		for f in $(INSTALL_PREFIX)/bin/* $(INSTALL_PREFIX)/lib/*.dylib $(INSTALL_PREFIX)/lib/*.so; do \
+			[ -f "$$f" ] || continue; \
+			strip $$flags "$$f" 2>/dev/null || true; \
+			if [ "$$(uname -s)" = Darwin ]; then \
+				codesign --force --sign - "$$f" 2>/dev/null || true; \
+			fi; \
+		done; \
+	fi
+endef
+
 .PHONY: all
-all: pgvector age pgxs-exts postgres
+all: postgres pgvector age pgxs-exts postgis pgrouting h3 pg_uuidv7
+	$(call strip_binaries)
 
 ### postgres
 POSTGRES_VERSION := 18.6
@@ -107,17 +145,24 @@ $(AGE_DIR)/Makefile:
 
 # Built serially (no -j): parallel builds race on the generated parser
 # header (cypher_gram_def.h) that several objects include.
-$(INSTALL_PREFIX)/lib/age.dylib $(INSTALL_PREFIX)/lib/age.so $(INSTALL_PREFIX)/lib/age.dll: $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+ifeq ($(shell uname -s),Darwin)
+AGE_LIB := age.dylib
+else ifneq ($(IS_MSYS),)
+AGE_LIB := age.dll
+else
+AGE_LIB := age.so
+endif
+
+$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
 		&& $(MAKE) -C $(AGE_DIR) install BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)'
 
 .PHONY: age
-age: postgres
-	@for f in lib/age.dylib lib/age.so lib/age.dll; do \
-		if [ -f "$(INSTALL_PREFIX)/$$f" ]; then echo "AGE installed: $$f"; exit 0; fi; \
-	done; echo "AGE install failed: no age library in $(INSTALL_PREFIX)/lib" >&2; exit 1
+age: postgres $(INSTALL_PREFIX)/lib/$(AGE_LIB)
+	@test -f "$(INSTALL_PREFIX)/lib/$(AGE_LIB)" || { echo "AGE install failed: no $(AGE_LIB) in $(INSTALL_PREFIX)/lib" >&2; exit 1; }
+	@echo "AGE installed: lib/$(AGE_LIB)"
 
 ### PGXS extensions (tier A of the Lindela set: standalone C/SQL
 ### extensions with no external library deps, PGXS pattern as pgvector)
@@ -150,6 +195,9 @@ $(eval $(call pgxs_ext,rum,postgrespro/rum,1.3.15,rum,USE_PGXS=1))
 $(eval $(call pgxs_ext,semver,theory/pg-semver,v0.43.0,semver))
 $(eval $(call pgxs_ext,pgtap,theory/pgtap,v1.3.4,pgtap))
 $(eval $(call pgxs_ext,pg_partman,pgpartman/pg_partman,v5.5.1,pg_partman))
+# pg_uuidv7: UUIDv7 generator (timestamp-ordered UUIDs) as a PGXS extension.
+# Small enough that it needs no special handling beyond the shared recipe.
+$(eval $(call pgxs_ext,pg_uuidv7,fboulnois/pg_uuidv7,v1.8.0,pg_uuidv7))
 
 # ip4r: PG18 compat patch -- PostgreSQL 18 dropped the TRUE/FALSE macros
 # from c.h and ip4r (incl. master) still uses them. Downstream sed is
@@ -175,6 +223,369 @@ pgxs-exts: $(INSTALL_PREFIX)/share/extension/pg_cron.control \
 	$(INSTALL_PREFIX)/share/extension/pgtap.control \
 	$(INSTALL_PREFIX)/share/extension/pg_partman.control
 
+### geo stack: SQLite3, GEOS, PROJ (build-time dependencies of PostGIS)
+# PostGIS links GEOS (geometry) and PROJ (coordinate systems); PROJ links
+# SQLite3 to read the proj.db it generates at build time. All three live in
+# $(DEPS_PREFIX), a build-only prefix: the postgis recipe copies the runtime
+# libraries and share/proj/proj.db into the shipped tree, so headers, grids
+# (775 MB) and CMake files never reach the wheel.
+DEPS_PREFIX := $(PWD_NATIVE)/deps
+
+# macOS: an absolute install name such as
+# /Users/someone/build/src/embedded_postgres/pginstall/lib/libpq.5.dylib is
+# worthless once the wheel is unpacked into site-packages, which is why the
+# extensions below rewrite it to @rpath/<name>. The PG binaries get the same
+# treatment (they find lib/ through @loader_path/../lib); absolute rpaths are
+# dropped as well, since they point at build directories that do not exist on
+# the user's machine. Re-signing keeps the ad-hoc signature that arm64
+# requires valid after install_name_tool edits.
+define macos_relink
+	if [ "$$(uname -s)" = Darwin ]; then \
+		for macho in $(INSTALL_PREFIX)/lib/*.dylib $(INSTALL_PREFIX)/lib/*.so $(INSTALL_PREFIX)/bin/*; do \
+			[ -f "$$macho" ] || continue; \
+			case "$$macho" in *.dylib|*.so) ;; *.exe) continue ;; esac; \
+			otool -L "$$macho" 2>/dev/null | awk 'NR>1 {print $$1}' | while read -r dep; do \
+				case "$$dep" in \
+					$(INSTALL_PREFIX)*|$(DEPS_PREFIX)*) \
+						install_name_tool -change "$$dep" "@rpath/$$(basename "$$dep")" "$$macho" ;; \
+				esac; \
+			done; \
+			otool -l "$$macho" 2>/dev/null \
+				| awk '/LC_RPATH/ {getline; getline; print $$2}' \
+				| while read -r rpath; do \
+					case "$$rpath" in /*) install_name_tool -delete_rpath "$$rpath" "$$macho" 2>/dev/null || true ;; esac; \
+				done; \
+			case "$$macho" in \
+				*.dylib|*.so) install_name_tool -id "@rpath/$$(basename "$$macho")" "$$macho" 2>/dev/null || true; \
+					install_name_tool -add_rpath @loader_path "$$macho" 2>/dev/null || true ;; \
+				*) install_name_tool -add_rpath @loader_path/../lib "$$macho" 2>/dev/null || true ;; \
+			esac; \
+			codesign --force --sign - "$$macho" 2>/dev/null || true; \
+		done; \
+	fi
+endef
+
+# GEOS/PROJ are in $(DEPS_PREFIX) at build time; at run time postgis-3 names
+# libgeos_c and libproj in its load commands, and libgeos_c names libgeos, so
+# exactly those three libraries are copied -- under the sonames the loader
+# asks for. Copying all of deps/lib would also ship the unversioned -l
+# aliases, and on macOS the CMake symlinks resolve into three identical
+# copies of libproj (15 MB). Windows is different: its loader searches the
+# directory of the executable, not that of the plugin, so the DLLs go next to
+# postgres.exe.
+ifeq ($(shell uname -s),Darwin)
+GEO_LIBS := libgeos_c.1.dylib libgeos.3.14.1.dylib libproj.25.dylib
+else
+GEO_LIBS := libgeos_c.so.1 libgeos.so.3.14.1 libproj.so.25
+endif
+
+define ship_geo_libs
+	if [ -n "$(IS_MSYS)" ]; then \
+		cp -f $(DEPS_PREFIX)/bin/*.dll '$(INSTALL_PREFIX)/bin/'; \
+	else \
+		rm -f $(INSTALL_PREFIX)/lib/libgeos* $(INSTALL_PREFIX)/lib/libproj*; \
+		for lib in $(GEO_LIBS); do \
+			cp -fL $(DEPS_PREFIX)/lib/$$lib '$(INSTALL_PREFIX)/lib/' || exit 1; \
+		done; \
+	fi; \
+	mkdir -p '$(INSTALL_PREFIX)/share/proj'; \
+	cp -f $(DEPS_PREFIX)/share/proj/proj.db '$(INSTALL_PREFIX)/share/proj/proj.db'
+endef
+
+# SQLite3: the library PROJ links against and the sqlite3 CLI PROJ runs to
+# assemble proj.db. Built from the amalgamation on every platform: the
+# manylinux image has no sqlite3 CLI, macOS ships one without headers outside
+# the Xcode SDK, and Windows has none at all. Linked statically, so libproj
+# gains no runtime dependency.
+SQLITE_VERSION := 3500200
+SQLITE_URL := https://sqlite.org/2025/sqlite-amalgamation-$(SQLITE_VERSION).zip
+SQLITE_DIR := sqlite-amalgamation-$(SQLITE_VERSION)
+SQLITE_CC := $(shell command -v cc 2>/dev/null || command -v gcc)
+SQLITE_SHELL_LIBS := $(if $(filter Darwin,$(shell uname -s)),,-ldl -lpthread)
+
+$(SQLITE_DIR).zip:
+	curl -L -o $@ $(SQLITE_URL)
+
+$(SQLITE_DIR)/sqlite3.c: $(SQLITE_DIR).zip
+	unzip -q -o $(SQLITE_DIR).zip
+
+$(DEPS_PREFIX)/.sqlite3: $(SQLITE_DIR)/sqlite3.c
+	mkdir -p $(DEPS_PREFIX)/include $(DEPS_PREFIX)/lib $(DEPS_PREFIX)/bin
+	cp $(SQLITE_DIR)/sqlite3.h $(SQLITE_DIR)/sqlite3ext.h $(DEPS_PREFIX)/include/
+	$(SQLITE_CC) -O2 -fPIC -DSQLITE_THREADSAFE=1 -I$(SQLITE_DIR) \
+		-c $(SQLITE_DIR)/sqlite3.c -o $(SQLITE_DIR)/sqlite3.o
+	$(AR) rcs $(DEPS_PREFIX)/lib/libsqlite3.a $(SQLITE_DIR)/sqlite3.o
+	$(SQLITE_CC) -O2 -DSQLITE_THREADSAFE=1 -I$(SQLITE_DIR) \
+		-o $(DEPS_PREFIX)/bin/sqlite3 $(SQLITE_DIR)/shell.c \
+		$(DEPS_PREFIX)/lib/libsqlite3.a $(SQLITE_SHELL_LIBS)
+	touch $@
+
+# libxml2: PostGIS insists on it (GML/XML functions) and hard-fails the
+# configure check when neither xml2-config nor pkg-config is found, which is
+# exactly the situation on a MinGW prompt and in the manylinux image. Built
+# here as a *static* library: nothing to ship, nothing to find at run time,
+# and the link is the same on all three platforms. Without iconv/zlib/lzma it
+# keeps only its own UTF-8 code, and with modules off it never dlopen()s
+# anything.
+LIBXML2_VERSION := 2.15.4
+LIBXML2_URL := https://download.gnome.org/sources/libxml2/2.15/libxml2-$(LIBXML2_VERSION).tar.xz
+LIBXML2_SRC := libxml2-$(LIBXML2_VERSION)
+
+$(LIBXML2_SRC).tar.xz:
+	curl -L -o $@ $(LIBXML2_URL)
+
+$(LIBXML2_SRC)/CMakeLists.txt: $(LIBXML2_SRC).tar.xz
+	tar xJf $(LIBXML2_SRC).tar.xz
+
+$(DEPS_PREFIX)/.libxml2: $(LIBXML2_SRC)/CMakeLists.txt
+	cmake -S $(LIBXML2_SRC) -B $(LIBXML2_SRC)/build $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF \
+		-DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_DOCS=OFF \
+		-DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ZLIB=OFF \
+		-DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_MODULES=OFF
+	cmake --build $(LIBXML2_SRC)/build --parallel $(JOBS)
+	cmake --install $(LIBXML2_SRC)/build
+	touch $@
+
+# json-c: PostGIS's GeoJSON support (ST_AsGeoJSON, ST_GeomFromGeoJSON,
+# ST_GeomFromGeoJSON) is compiled only when json-c is present, and with
+# --without-json those functions fail at run time. Static for the same reason
+# as libxml2. PostGIS looks it up through pkg-config or the JSONC_CFLAGS/
+# JSONC_LIBS overrides (see the postgis recipe).
+JSONC_VERSION := 0.19
+JSONC_TAG := json-c-$(JSONC_VERSION)-20260627
+JSONC_URL := https://github.com/json-c/json-c/archive/refs/tags/$(JSONC_TAG).tar.gz
+JSONC_TARBALL := json-c-$(JSONC_VERSION).tar.gz
+JSONC_DIR := json-c-$(JSONC_VERSION)
+
+$(JSONC_TARBALL):
+	curl -L -o $@ $(JSONC_URL)
+
+$(JSONC_DIR)/CMakeLists.txt: $(JSONC_TARBALL)
+	mkdir -p $(JSONC_DIR)
+	tar xzf $(JSONC_TARBALL) -C $(JSONC_DIR) --strip-components=1
+	touch $(JSONC_DIR)/CMakeLists.txt
+
+$(DEPS_PREFIX)/.jsonc: $(JSONC_DIR)/CMakeLists.txt
+	cmake -S $(JSONC_DIR) -B $(JSONC_DIR)/build $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DDISABLE_WERROR=ON
+	cmake --build $(JSONC_DIR)/build --parallel $(JOBS)
+	cmake --install $(JSONC_DIR)/build
+	rm -f $(DEPS_PREFIX)/lib/libjson-c.so*
+	# PostGIS's --with-jsondir expects the pre-0.12 layout (include/json/json.h,
+	# -ljson) and, unlike the pkg-config path, needs no pkg-config binary --
+	# which Git Bash does not have. Provide that layout next to json-c's own.
+	rm -rf $(DEPS_PREFIX)/include/json
+	cp -R $(DEPS_PREFIX)/include/json-c $(DEPS_PREFIX)/include/json
+	cp -f $(DEPS_PREFIX)/lib/libjson-c.a $(DEPS_PREFIX)/lib/libjson.a
+	touch $@
+
+GEOS_VERSION := 3.14.1
+GEOS_URL := https://download.osgeo.org/geos/geos-$(GEOS_VERSION).tar.bz2
+GEOS_SRC := geos-$(GEOS_VERSION)
+
+$(GEOS_SRC).tar.bz2:
+	curl -L -o $@ $(GEOS_URL)
+
+$(GEOS_SRC)/CMakeLists.txt: $(GEOS_SRC).tar.bz2
+	tar xjf $(GEOS_SRC).tar.bz2
+
+$(DEPS_PREFIX)/.geos: $(GEOS_SRC)/CMakeLists.txt
+	cmake -S $(GEOS_SRC) -B $(GEOS_SRC)/build $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DBUILD_TESTING=OFF -DBUILD_BENCHMARKS=OFF
+	cmake --build $(GEOS_SRC)/build --parallel $(JOBS)
+	cmake --install $(GEOS_SRC)/build
+	touch $@
+
+# No TIFF (no grid-shift files are shipped, so nothing to read), no CURL (no
+# network lookups from a user's server) and no command-line apps (PostGIS and
+# the server only need the library; projsync would insist on Curl anyway).
+# PROJ 9.6 is CMake-only.
+PROJ_VERSION := 9.6.0
+PROJ_URL := https://download.osgeo.org/proj/proj-$(PROJ_VERSION).tar.gz
+PROJ_SRC := proj-$(PROJ_VERSION)
+
+$(PROJ_SRC).tar.gz:
+	curl -L -o $@ $(PROJ_URL)
+
+$(PROJ_SRC)/CMakeLists.txt: $(PROJ_SRC).tar.gz
+	tar xzf $(PROJ_SRC).tar.gz
+
+$(DEPS_PREFIX)/.proj: $(PROJ_SRC)/CMakeLists.txt $(DEPS_PREFIX)/.sqlite3
+	cmake -S $(PROJ_SRC) -B $(PROJ_SRC)/build $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DBUILD_TESTING=OFF -DENABLE_TIFF=OFF -DENABLE_CURL=OFF -DBUILD_APPS=OFF \
+		-DBUILD_PROJSYNC=OFF -DNLOHMANN_JSON_ORIGIN=internal \
+		-DEXE_SQLITE3=$(DEPS_PREFIX)/bin/sqlite3 \
+		-DSQLite3_INCLUDE_DIR=$(DEPS_PREFIX)/include \
+		-DSQLite3_LIBRARY=$(DEPS_PREFIX)/lib/libsqlite3.a
+	cmake --build $(PROJ_SRC)/build --parallel $(JOBS)
+	cmake --install $(PROJ_SRC)/build
+	touch $@
+
+.PHONY: deps
+deps: $(DEPS_PREFIX)/.sqlite3 $(DEPS_PREFIX)/.libxml2 $(DEPS_PREFIX)/.jsonc $(DEPS_PREFIX)/.geos $(DEPS_PREFIX)/.proj
+
+### PostGIS (vector core: geometry/geography types and ~1000 functions)
+# Raster needs GDAL (tens of megabytes on top), topology is a separate
+# extension almost nobody uses, SFCGAL needs CGAL, the address standardizer
+# and tiger geocoder are US-census curiosities; all stay out. json-c is in
+# (GeoJSON), protobuf-c is out (nothing here speaks MVT).
+POSTGIS_VERSION := 3.6.4
+POSTGIS_URL := https://download.osgeo.org/postgis/source/postgis-$(POSTGIS_VERSION).tar.gz
+POSTGIS_SRC := postgis-$(POSTGIS_VERSION)
+
+$(POSTGIS_SRC).tar.gz:
+	curl -L -o $@ $(POSTGIS_URL)
+
+$(POSTGIS_SRC)/configure: $(POSTGIS_SRC).tar.gz
+	tar xzf $(POSTGIS_SRC).tar.gz
+
+# PostGIS installs its extension where pg_config points, but the shapefile CLI
+# tools (pgsql2shp/shp2pgsql) and the man pages go to `prefix`, which defaults
+# to /usr/local -- not writable, and not where we want them. Point it at the
+# tree under construction. --mandir is only there to keep the install inside
+# that prefix: PostGIS installs its man pages unconditionally, and without it
+# `make install` tries /usr/local/share/man and fails. Nothing in the wheel
+# needs them, so the recipe deletes the directory again.
+$(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DEPS_PREFIX)/.proj $(DEPS_PREFIX)/.libxml2 $(DEPS_PREFIX)/.jsonc
+	cd $(POSTGIS_SRC) && LDFLAGS="-L$(DEPS_PREFIX)/lib" ./configure \
+		--prefix=$(INSTALL_PREFIX) \
+		--with-pgconfig=$(INSTALL_PREFIX)/bin/pg_config \
+		--with-geosconfig=$(DEPS_PREFIX)/bin/geos-config \
+		--with-projdir=$(DEPS_PREFIX) \
+		--with-xml2config=$(DEPS_PREFIX)/bin/xml2-config \
+		--with-jsondir=$(DEPS_PREFIX) \
+		--mandir=$(INSTALL_PREFIX)/share/man \
+		--without-raster --without-topology --without-protobuf \
+		--without-sfcgal --without-address-standardizer --without-tiger \
+		--disable-nls
+
+$(INSTALL_PREFIX)/share/extension/postgis.control: $(POSTGIS_SRC)/config.status
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) -j$(JOBS)
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) install
+	rm -rf $(INSTALL_PREFIX)/share/man
+	# Without SFCGAL the sfcgal module still compiles and installs a stub, but
+	# no postgis_sfcgal.control is written, so it can never be created by
+	# CREATE EXTENSION: drop the dead library and SQL.
+	rm -f $(INSTALL_PREFIX)/lib/postgis_sfcgal-3.* \
+		$(INSTALL_PREFIX)/share/contrib/postgis-3.6/sfcgal*.sql
+	# CREATE EXTENSION is the only installation path a wheel offers, so the
+	# manual-install scripts in share/contrib (postgis.sql, the 7 MB
+	# spatial_ref_sys.sql, uninstall_*.sql) and `CREATE EXTENSION postgis FROM
+	# unpackaged` have no caller and together are 8 MB of the wheel. The
+	# upgrade scripts stay, so ALTER EXTENSION postgis UPDATE still works.
+	rm -rf $(INSTALL_PREFIX)/share/contrib
+	rm -f $(INSTALL_PREFIX)/share/extension/postgis--unpackaged--*.sql
+	$(call ship_geo_libs)
+	$(call macos_relink)
+
+.PHONY: postgis
+postgis: $(INSTALL_PREFIX)/share/extension/postgis.control
+
+### pgRouting (graph algorithms on top of PostGIS)
+# pgRouting needs Boost headers (graph, geometry) but no compiled Boost
+# library. A system Boost is not portable -- the Windows runner has none and
+# the Linux image has a different version -- so one fixed release is unpacked
+# next to the sources and passed in explicitly.
+PGR_VERSION := 3.8.0
+PGR_URL := https://github.com/pgRouting/pgrouting/archive/refs/tags/v$(PGR_VERSION).tar.gz
+PGR_TARBALL := pgrouting-$(PGR_VERSION).tar.gz
+PGR_DIR := pgrouting-src
+PGR_BUILD := $(PGR_DIR)/build
+
+BOOST_VERSION := 1.88.0
+BOOST_URL := https://github.com/boostorg/boost/releases/download/boost-$(BOOST_VERSION)/boost-$(BOOST_VERSION)-cmake.tar.xz
+BOOST_TARBALL := boost-$(BOOST_VERSION)-cmake.tar.xz
+BOOST_DIR := boost-$(BOOST_VERSION)
+
+$(PGR_TARBALL):
+	curl -L -o $@ $(PGR_URL)
+
+$(PGR_DIR)/CMakeLists.txt: $(PGR_TARBALL)
+	mkdir -p $(PGR_DIR)
+	tar xzf $(PGR_TARBALL) -C $(PGR_DIR) --strip-components=1
+	touch $(PGR_DIR)/CMakeLists.txt
+
+$(BOOST_TARBALL):
+	curl -L -o $@ $(BOOST_URL)
+
+# The release tarball is the *modular* superproject: headers live under
+# libs/<library>/include/boost, and only `b2 headers` (which needs a working
+# b2 build, awkward on Git Bash) assembles the flat boost/ tree FindBoost
+# expects. Copying the per-library include trees together is the same thing
+# without the bootstrap step.
+$(BOOST_DIR)/.headers: $(BOOST_TARBALL)
+	tar xJf $(BOOST_TARBALL)
+	mkdir -p $(BOOST_DIR)/boost
+	for d in $(BOOST_DIR)/libs/*/include/boost; do \
+		[ -d "$$d" ] && cp -R "$$d/." "$(BOOST_DIR)/boost/"; \
+	done
+	touch $@
+
+$(INSTALL_PREFIX)/share/extension/pgrouting.control: $(PGR_DIR)/CMakeLists.txt $(BOOST_DIR)/.headers $(INSTALL_PREFIX)/share/extension/postgis.control
+	cmake -S $(PGR_DIR) -B $(PGR_BUILD) $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DPOSTGRESQL_BIN=$(INSTALL_PREFIX)/bin \
+		-DBOOST_ROOT=$(PWD_NATIVE)/$(BOOST_DIR) \
+		-DBoost_INCLUDE_DIR=$(PWD_NATIVE)/$(BOOST_DIR) \
+		-DWITH_DOC=OFF
+	cmake --build $(PGR_BUILD) --parallel $(JOBS)
+	cmake --install $(PGR_BUILD)
+	# pgRouting builds libpgrouting as a CMake MODULE library, and CMake gives
+	# those the .so suffix on macOS while PostgreSQL looks for libpgrouting-3.8
+	# + DLSUFFIX (.dylib). Rename so $libdir/libpgrouting-3.8 resolves.
+	if [ -f $(INSTALL_PREFIX)/lib/libpgrouting-3.8.so ] && [ ! -e $(INSTALL_PREFIX)/lib/libpgrouting-3.8.dylib ]; then \
+		mv $(INSTALL_PREFIX)/lib/libpgrouting-3.8.so $(INSTALL_PREFIX)/lib/libpgrouting-3.8.dylib; \
+	fi
+	$(call macos_relink)
+
+.PHONY: pgrouting
+pgrouting: $(INSTALL_PREFIX)/share/extension/pgrouting.control
+
+### h3 (H3 hexagonal indexing)
+H3_VERSION := 4.5.0
+H3_URL := https://github.com/postgis/h3-pg/archive/refs/tags/v$(H3_VERSION).tar.gz
+H3_TARBALL := h3-pg-$(H3_VERSION).tar.gz
+H3_DIR := h3-pg-src
+H3_BUILD := $(H3_DIR)/build
+
+$(H3_TARBALL):
+	curl -L -o $@ $(H3_URL)
+
+$(H3_DIR)/CMakeLists.txt: $(H3_TARBALL)
+	mkdir -p $(H3_DIR)
+	tar xzf $(H3_TARBALL) -C $(H3_DIR) --strip-components=1
+	touch $(H3_DIR)/CMakeLists.txt
+
+# CMake finds PostgreSQL through pg_config; the H3 core library is linked in
+# statically, so h3.so carries no extra runtime dependency.
+$(INSTALL_PREFIX)/share/extension/h3.control: $(H3_DIR)/CMakeLists.txt $(INSTALL_PREFIX)/bin/postgres
+	cmake -S $(H3_DIR) -B $(H3_BUILD) $(CMAKE_GENERATOR) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DPostgreSQL_CONFIG=$(INSTALL_PREFIX)/bin/pg_config
+	cmake --build $(H3_BUILD) --parallel $(JOBS)
+	cmake --install $(H3_BUILD) --component h3-pg
+	# h3_postgis declares REQUIRES 'h3, postgis, postgis_raster', and raster is
+	# not built: shipping it would only produce an extension that CREATE
+	# EXTENSION rejects, so drop it instead.
+	rm -f $(INSTALL_PREFIX)/share/extension/h3_postgis* \
+		$(INSTALL_PREFIX)/lib/h3_postgis.so $(INSTALL_PREFIX)/lib/h3_postgis.dylib \
+		$(INSTALL_PREFIX)/lib/h3_postgis.dll
+	$(call macos_relink)
+
+.PHONY: h3
+h3: $(INSTALL_PREFIX)/share/extension/h3.control
+
+.PHONY: pg_uuidv7
+pg_uuidv7: $(INSTALL_PREFIX)/share/extension/pg_uuidv7.control
+
 ### other
 .PHONY: clean clean-all
 clean:
@@ -182,6 +593,9 @@ clean:
 	rm -rf $(POSTGRES_SRC)
 	rm -rf $(POSTGRES_BLD)
 	rm -rf $(PGVECTOR_DIR)
+	rm -rf $(DEPS_PREFIX)
+	rm -rf $(SQLITE_DIR) $(GEOS_SRC) $(PROJ_SRC) $(POSTGIS_SRC)
+	rm -rf $(H3_DIR) $(PGR_DIR) $(BOOST_DIR)
 
 clean-all: clean
-	rm -rf *.tar.gz
+	rm -rf *.tar.gz *.tar.bz2 *.tar.xz *.zip

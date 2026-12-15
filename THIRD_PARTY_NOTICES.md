@@ -46,6 +46,38 @@ The wheels contain the **pgvector** extension, <https://github.com/pgvector/pgve
 Copyright (c) 2021-2026 Andrew Kane, distributed under the PostgreSQL License
 (same terms as above).
 
+## PostGIS and pgRouting (GPL)
+
+The wheels contain **PostGIS** 3.6.4 (<https://postgis.net>) and **pgRouting**
+3.8.0 (<https://pgrouting.org>), both distributed under the GNU General Public
+License, version 2 or later. They are unmodified builds of the upstream
+release tarballs named in `pgbuild/Makefile`; the corresponding source is
+available from those upstream locations and can be rebuilt with `make` in
+`pgbuild/`.
+
+PostGIS and pgRouting are the only GPL components here. This project's own
+code stays under Apache-2.0, and the GPL libraries are loaded by the server as
+separate shared objects, but if a GPL component is not acceptable to you,
+build without the geo targets: `make postgres pgvector age pgxs-exts`.
+
+## GEOS, PROJ, libxml2 and SQLite
+
+PostGIS links **GEOS** 3.14.1 (<https://libgeos.org>, GNU LGPL version 2.1 or
+later), **PROJ** 9.6.0 (<https://proj.org>, MIT/X11) with its `proj.db`
+coordinate-system database, and a statically linked copy of **libxml2**
+2.15.4 (<https://gitlab.gnome.org/GNOME/libxml2>, MIT) and a statically linked\n**json-c** 0.19 (<https://github.com/json-c/json-c>, MIT) for GeoJSON. The wheels carry
+`libgeos`/`libgeos_c` and `libproj` beside the PostgreSQL binaries, plus
+`share/proj/proj.db`; the multi-hundred-megabyte PROJ grid files are not
+shipped. PROJ itself is built against the **SQLite** 3.50.2 amalgamation
+(<https://sqlite.org>, public domain), linked statically.
+
+## h3 and pg_uuidv7
+
+The wheels contain **h3-pg** 4.5.0 (<https://github.com/postgis/h3-pg>) with
+the **H3** core library it downloads at build time (<https://h3geo.org>), both
+Apache License 2.0, and **pg_uuidv7** 1.8.0
+(<https://github.com/fboulnois/pg_uuidv7>), Mozilla Public License 2.0.
+
 ## Apache AGE and PGXS extensions
 
 The wheels contain the **Apache AGE** graph extension

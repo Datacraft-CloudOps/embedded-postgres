@@ -1,6 +1,6 @@
 from pathlib import Path
-import typing
-from typing import Optional, List, Dict
+from typing import Callable, Dict, List, Optional
+from urllib.parse import quote
 import subprocess
 import json
 import logging
@@ -10,9 +10,17 @@ import platform
 import stat
 import psutil
 import datetime
-import shutil
 
 _logger = logging.getLogger('embedded_postgres')
+
+# postmaster.pid, in order. PostgreSQL writes exactly these; a partial file
+# (a read racing the server's write, seen on Windows) fails to parse and is
+# treated as "not there yet" by read_from_pgdata().
+_POSTMASTER_LINES = (
+    'pid', 'pgdata', 'start_time', 'port',
+    'socket_dir', 'hostname', 'shared_memory_info', 'status',
+)
+
 
 class PostmasterInfo:
     """Struct with contents of the PGDATA/postmaster.pid file, contains information about the running server.
@@ -31,11 +39,12 @@ class PostmasterInfo:
     """
 
     def __init__(self, lines : List[str]):
-        _lines = ['pid', 'pgdata', 'start_time', 'port', 'socket_dir', 'hostname', 'shared_memory_info', 'status']
-        assert len(lines) == len(_lines), f"_lines: {_lines=} lines: {lines=}"
+        if len(lines) != len(_POSTMASTER_LINES):
+            raise ValueError(f'postmaster.pid must have {len(_POSTMASTER_LINES)} lines, '
+                             f'got {len(lines)}: {lines!r}')
         clean_lines = [ line.strip() for line in lines ]
 
-        raw : Dict[str,str] = dict(zip(_lines, clean_lines))
+        raw : Dict[str,str] = dict(zip(_POSTMASTER_LINES, clean_lines))
 
         self.pid = int(raw['pid'])
         self.pgdata = Path(raw['pgdata'])
@@ -84,19 +93,25 @@ class PostmasterInfo:
         if not postmaster_file.exists():
             return None
 
-        lines = postmaster_file.read_text().splitlines()
-        return cls(lines)
+        try:
+            lines = postmaster_file.read_text().splitlines()
+            return cls(lines)
+        except (ValueError, OSError):
+            # A server that is mid-startup, or one that died between the
+            # existence check and the read. Callers retry.
+            return None
 
     def get_uri(self, user : str = 'postgres', database : Optional[str] = None) -> str:
         """ Returns a connection uri string for the postgresql server using the information in postmaster.pid"""
         if database is None:
             database = user
 
+        database_q = quote(database, safe='')
         if self.socket_dir is not None:
-            return f"postgresql://{user}:@/{database}?host={self.socket_dir}"
+            return f"postgresql://{quote(user, safe='')}:@/{database_q}?host={quote(str(self.socket_dir), safe='/')}"
         elif self.port is not None:
             assert self.hostname is not None
-            return f"postgresql://{user}:@{self.hostname}:{self.port}/{database}"
+            return f"postgresql://{quote(user, safe='')}:@{self.hostname}:{self.port}/{database_q}"
         else:
             raise RuntimeError("postmaster.pid does not contain port or socket information")
 
@@ -112,8 +127,7 @@ class PostmasterInfo:
 
     @property
     def socket_path(self) -> Optional[Path]:
-        if self.socket_dir is not None:
-            # TODO: is the port always 5432 for the socket? or does it depend on the port in postmaster.pid?
+        if self.socket_dir is not None and self.port is not None:
             return self.socket_dir / f'.s.PGSQL.{self.port}'
         return None
 
@@ -183,9 +197,15 @@ if platform.system() != 'Windows':
 
 class DiskList:
     """ A list of integers stored in a file on disk.
+
+    Used to track which processes hold a handle to a server. With ``live_check``
+    set, entries whose process no longer exists are dropped on every read: a
+    process killed without running its atexit handlers (SIGKILL, CI timeout)
+    would otherwise pin the list forever and the server with it.
     """
-    def __init__(self, path : Path):
+    def __init__(self, path : Path, live_check : Optional[Callable[[int], bool]] = None):
         self.path = path
+        self.live_check = live_check
 
     def get_and_add(self, value : int) -> List[int]:
         old_values = self.get()
@@ -206,7 +226,13 @@ class DiskList:
     def get(self) -> List[int]:
         if not self.path.exists():
             return []
-        return json.loads(self.path.read_text())
+        values = json.loads(self.path.read_text())
+        if self.live_check is not None:
+            live = [value for value in values if self.live_check(value)]
+            if live != values:
+                self.put(live)
+            values = live
+        return values
 
     def put(self, values : List[int]) -> None:
         self.path.write_text(json.dumps(values))

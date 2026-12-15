@@ -1,33 +1,76 @@
+"""One Python callable per bundled PostgreSQL executable.
+
+The set of callables is derived from the contents of ``pginstall/bin`` at
+import time, so ``embedded_postgres.psql(...)``, ``embedded_postgres.pg_dump``,
+``embedded_postgres.createdb`` and the rest exist without being enumerated by
+hand. If the binaries are missing (a source checkout that has not been built
+yet), the names still exist but raise a clear error when called -- importing
+the package, and therefore ``prepare_pgdata`` and the pure helpers, keeps
+working.
+"""
+
 from pathlib import Path
-import sys
-import subprocess
-from typing import Optional, List, Callable
 import logging
+import platform
+import subprocess
+import sys
 import tempfile
+from typing import Callable, List, Optional
 
 POSTGRES_BIN_PATH = Path(__file__).parent / "pginstall" / "bin"
 
 _logger = logging.getLogger('embedded_postgres')
 
-def create_command_function(pg_exe_name : str) -> Callable:
-    def command(args : List[str], pgdata : Optional[Path] = None, **kwargs) -> str:
+# Executables that take the data directory as ``-D``. Everything else (psql,
+# pg_dump, createdb, pg_isready, ...) finds the server through -d/--dbname.
+_PGDATA_ARG_EXES = frozenset({'initdb', 'pg_ctl', 'pg_resetwal'})
+
+# pginstall/bin holds the server-side libraries on Windows; they are not
+# programs. On POSIX the directory holds only executables.
+_NON_EXECUTABLE_SUFFIXES = frozenset(
+    {'.dll', '.lib', '.a', '.def', '.exp', '.pdb', '.txt', '.md'}
+)
+
+# Always present, even when the build is missing, so that
+# ``from ._commands import initdb, pg_ctl`` never fails.
+_ALWAYS = (
+    'initdb', 'pg_ctl', 'pg_dump', 'pg_restore', 'psql',
+    'postgres', 'createdb', 'dropdb', 'pg_isready',
+)
+
+_BUILD_HINT = (
+    'PostgreSQL binaries are missing from {path}. This source checkout has not '
+    'been built: run `make` at the repository root (see README, "How it is '
+    'built"), or install the prebuilt wheel with `pip install embedded-postgres`.'
+)
+
+
+def create_command_function(pg_exe_name: str) -> Callable:
+    """Wrap one bundled executable as a callable returning its stdout.
+
+    ``name`` is the executable name without the Windows ``.exe`` suffix.
+    """
+    name = pg_exe_name.removesuffix('.exe')
+
+    def command(args: List[str], pgdata: Optional[Path] = None, **kwargs) -> str:
         """
             Run a command with the given command line arguments.
             Args:
-                args: The command line arguments to pass to the command as a string,
-                a list of options as would be passed to `subprocess.run`
+                args: The command line arguments to pass to the command as a
+                    list of options as would be passed to `subprocess.run`.
                 pgdata: The path to the data directory to use for the command.
-                    If the command does not need a data directory, this should be None.
-                kwargs: Additional keyword arguments to pass to `subprocess.run`, eg user, timeout.
+                    Prepended as ``-D`` for the commands that take it; ignored
+                    by the others, which need no data directory.
+                kwargs: Additional keyword arguments to pass to
+                    `subprocess.run`, eg user, timeout, check.
 
             Returns:
                 The stdout of the command as a string.
         """
-        if pg_exe_name.strip('.exe') in ['initdb', 'pg_ctl', 'pg_dump']:
-           assert pgdata is not None, "pgdata must be provided for initdb, pg_ctl, and pg_dump"
-
-        if pgdata is not None:
-            args = ["-D", str(pgdata)] + args
+        args = list(args)
+        if name in _PGDATA_ARG_EXES:
+            assert pgdata is not None, f"pgdata must be provided for {name}"
+            args = ['-D', str(pgdata)] + args
 
         full_command_line = [str(POSTGRES_BIN_PATH / pg_exe_name)] + args
 
@@ -58,14 +101,44 @@ def create_command_function(pg_exe_name : str) -> Callable:
 
     return command
 
-__all__ = []
-def _init():
-    for path in POSTGRES_BIN_PATH.iterdir():
-        exe_name = path.name
-        prog = create_command_function(exe_name)
-        # Strip .exe suffix for Windows compatibility
-        function_name = exe_name.strip('.exe')
-        setattr(sys.modules[__name__], function_name, prog)
-        __all__.append(function_name)
+
+def _missing_command(name: str) -> Callable:
+    def command(*args, **kwargs) -> str:
+        raise RuntimeError(_BUILD_HINT.format(path=POSTGRES_BIN_PATH))
+
+    command.__name__ = name
+    return command
+
+
+def _iter_executables() -> List[Path]:
+    if not POSTGRES_BIN_PATH.is_dir():
+        return []
+    executables = []
+    for path in sorted(POSTGRES_BIN_PATH.iterdir()):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix in _NON_EXECUTABLE_SUFFIXES:
+            continue
+        if platform.system() == 'Windows' and suffix != '.exe':
+            continue
+        executables.append(path)
+    return executables
+
+
+def _init() -> None:
+    names = set()
+    for path in _iter_executables():
+        name = path.name.removesuffix('.exe')
+        if not name or name in names:
+            continue
+        names.add(name)
+        setattr(sys.modules[__name__], name, create_command_function(path.name))
+    for name in _ALWAYS:
+        if name not in names:
+            names.add(name)
+            setattr(sys.modules[__name__], name, _missing_command(name))
+    globals()['__all__'] = sorted(names)
+
 
 _init()

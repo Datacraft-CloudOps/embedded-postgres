@@ -29,7 +29,14 @@ dependencies = [
 Repository = "https://github.com/kainpl/embedded-postgres"
 Issues = "https://github.com/kainpl/embedded-postgres/issues"
 
+[project.entry-points.pytest11]
+# Registers the pg / pg_uri / pg_database / pg_conn fixtures and the
+# --pgdata / --pg-cleanup-mode / --pg-config options. Only pytest reads this
+# entry point, so non-test installs are unaffected.
+embedded_postgres = "embedded_postgres.pytest_plugin"
+
 [project.optional-dependencies]
+connect = ["psycopg[binary]>=3.1"]
 test = [
     "pytest",
     "pytest-timeout",

@@ -16,6 +16,7 @@ import datetime
 from sqlalchemy_utils import database_exists, create_database
 import logging
 import os
+from urllib.parse import quote
 
 def _check_sqlalchemy_works(srv : embedded_postgres.PostgresServer):
     database_name = 'testdb'
@@ -420,3 +421,100 @@ def test_multiprocess_shared():
             assert not process_is_running(server_pid_parent)
     finally:
         _kill_server(pid)
+
+
+# -- API added on top of the original surface --------------------------------
+
+def test_ephemeral_server():
+    """get_server() with no arguments: a temporary cluster, deleted on exit."""
+    with embedded_postgres.get_server() as pg:
+        pgdata = pg.pgdata
+        _check_server(pg)
+        assert pgdata.exists()
+    assert not pgdata.exists()
+
+
+def test_config_applied(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata',
+                                      config={'max_connections': '37', 'fsync': 'off'}) as pg:
+        assert pg.psql('show max_connections;', tuples_only=True).strip() == '37'
+        assert pg.psql('show fsync;', tuples_only=True).strip() == 'off'
+
+
+def test_config_conflict_raises(tmp_path):
+    pgdata = tmp_path / 'pgdata'
+    first = embedded_postgres.get_server(pgdata, config={'max_connections': '40'})
+    try:
+        with pytest.raises(ValueError, match='already open with settings'):
+            embedded_postgres.get_server(pgdata, config={'max_connections': '41'})
+    finally:
+        first.cleanup()
+
+
+def test_cleanup_mode_conflict_raises(tmp_path):
+    pgdata = tmp_path / 'pgdata'
+    first = embedded_postgres.get_server(pgdata, cleanup_mode='stop')
+    try:
+        with pytest.raises(ValueError, match='already open with cleanup_mode'):
+            embedded_postgres.get_server(pgdata, cleanup_mode='delete')
+    finally:
+        first.cleanup()
+
+
+def test_get_uri_driver(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        assert pg.get_uri(driver='psycopg2').startswith('postgresql+psycopg2://')
+        with pytest.raises(ValueError):
+            pg.get_uri(driver='psycopg2; rm -rf /')
+
+
+def test_new_database(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        with pg.new_database() as db:
+            assert str(db) == db.name
+            assert db.name in pg.psql('select datname from pg_database;')
+            assert quote(db.name, safe='') in db.uri
+            assert db.psql('select 1;', tuples_only=True).strip() == '1'
+        assert not pg.database_exists(db.name)
+
+
+def test_odd_database_name(tmp_path):
+    """Database names with quotes, spaces and semicolons go through quoting,
+    not string interpolation."""
+    name = 'odd"; drop database postgres; -- name'
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        pg.create_database(name)
+        try:
+            assert pg.database_exists(name)
+            assert pg.psql('select 1;', database=name, tuples_only=True).strip() == '1'
+        finally:
+            pg.drop_database(name)
+
+
+def test_dump_and_restore(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        pg.create_database('src')
+        pg.psql('create table t (id int); insert into t values (7);', database='src')
+        dump = pg.dump(tmp_path / 'src.dump', database='src')
+        assert dump.exists() and dump.stat().st_size > 0
+
+        pg.create_database('dst')
+        pg.restore(dump, database='dst')
+        assert pg.psql('select id from t;', database='dst', tuples_only=True).strip() == '7'
+
+
+def test_restart_and_reload(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        first_pid = pg.get_pid()
+        pg.restart()
+        assert pg.get_pid() != first_pid
+        pg.reload()
+        assert pg.psql('select 1;', tuples_only=True).strip() == '1'
+
+
+def test_psql_return_code_and_error_text(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        with pytest.raises(subprocess.CalledProcessError):
+            pg.psql('select * from no_such_table;', on_error_stop=True)
+        # without on_error_stop psql reports the error and exits 0
+        assert pg.psql('select * from no_such_table;') == ''
