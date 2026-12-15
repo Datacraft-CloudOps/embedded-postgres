@@ -279,7 +279,11 @@ $(eval $(call pgxs_ext,pg_cron,citusdata/pg_cron,v1.6.8,pg_cron))
 $(eval $(call pgxs_ext,hypopg,hypopg/hypopg,1.4.6,hypopg))
 $(eval $(call pgxs_ext,pg_qualstats,powa-team/pg_qualstats,2.1.4,pg_qualstats))
 $(eval $(call pgxs_ext,pg_stat_kcache,powa-team/pg_stat_kcache,REL2_3_2,pg_stat_kcache))
-$(eval $(call pgxs_ext,rum,postgrespro/rum,1.3.15,rum,USE_PGXS=1))
+# rum: USE_PGXS=1 (its plain Makefile assumes an in-tree contrib build) plus
+# WIN32RES= — rum puts $(WIN32RES) in OBJS, but PGXS provides no win32ver.rc
+# rule, so the Windows PGXS build dies on a missing win32ver.rc. Empty is
+# harmless on other platforms.
+$(eval $(call pgxs_ext,rum,postgrespro/rum,1.3.15,rum,USE_PGXS=1 WIN32RES=))
 $(eval $(call pgxs_ext,semver,theory/pg-semver,v0.43.0,semver))
 $(eval $(call pgxs_ext,pgtap,theory/pgtap,v1.3.4,pgtap))
 $(eval $(call pgxs_ext,pg_partman,pgpartman/pg_partman,v5.5.1,pg_partman))
