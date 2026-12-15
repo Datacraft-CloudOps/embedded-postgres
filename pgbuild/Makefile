@@ -509,8 +509,12 @@ $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DE
 		--disable-nls \
 	|| { echo "=== postgis config.log (tail) ==="; tail -100 config.log; exit 1; }
 
+# Serial build (no -j): PostGIS's utils/ target spawns the raster, topology
+# and sfcgal sub-makes in parallel, and they race on shared .tmp files
+# ("grep: rtpostgis.sql.tmp: No such file or directory") even with raster,
+# topology and sfcgal disabled.
 $(INSTALL_PREFIX)/share/extension/postgis.control: $(POSTGIS_SRC)/config.status
-	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) -j$(JOBS)
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC)
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) install
 	rm -rf $(INSTALL_PREFIX)/share/man
 	# Without SFCGAL the sfcgal module still compiles and installs a stub, but
