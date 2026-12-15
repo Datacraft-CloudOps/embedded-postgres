@@ -259,9 +259,9 @@ pgxs-exts: $(INSTALL_PREFIX)/share/extension/pg_cron.control \
 # $(DEPS_PREFIX), a build-only prefix: the postgis recipe copies the runtime
 # libraries and share/proj/proj.db into the shipped tree, so headers, grids
 # (775 MB) and CMake files never reach the wheel. Every CMake dep below
-passes -DCMAKE_INSTALL_LIBDIR=lib: on 64-bit manylinux CMake otherwise
-installs to lib64/, and the recipes (and PostGIS's --with-projdir) look in
-lib/.
+# passes -DCMAKE_INSTALL_LIBDIR=lib: on 64-bit manylinux CMake otherwise
+# installs to lib64/, and the recipes (and PostGIS's --with-projdir) look in
+# lib/.
 DEPS_PREFIX := $(PWD_NATIVE)/deps
 
 # macOS: an absolute install name such as
