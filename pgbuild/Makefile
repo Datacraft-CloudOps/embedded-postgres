@@ -56,9 +56,33 @@ define strip_binaries
 	fi
 endef
 
+# Linux: PostgreSQL embeds an absolute build-tree RUNPATH (its libdir) in
+# every binary, and PostGIS's -lgeos_c/-lproj/-llibxml2 lookups leave more of
+# the same. None of those paths exist on a user's machine, so once the wheel
+# is unpacked into site-packages psql cannot find libpq and CREATE EXTENSION
+# postgis cannot find libgeos_c. Rewrite to $ORIGIN-relative runpaths:
+# bin/* find ../lib, lib/*.so* find their own directory. patchelf ships in
+# the manylinux images; without it this is a no-op (the wheel then only
+# works from the build tree's absolute path).
+define linux_relink
+	if [ "$$(uname -s)" = Linux ] && command -v patchelf >/dev/null 2>&1; then \
+		for f in $(INSTALL_PREFIX)/bin/*; do \
+			[ -f "$$f" ] || continue; \
+			patchelf --set-rpath '$$ORIGIN/../lib' "$$f" 2>/dev/null || true; \
+		done; \
+		for d in $(INSTALL_PREFIX)/lib; do \
+			for f in $$d/*.so $$d/*.so.*; do \
+				[ -f "$$f" ] || continue; \
+				patchelf --set-rpath '$$ORIGIN' "$$f" 2>/dev/null || true; \
+			done; \
+		done; \
+	fi
+endef
+
 .PHONY: all
 all: postgres pgvector age pgxs-exts postgis pgrouting h3 pg_uuidv7
 	$(call strip_binaries)
+	$(call linux_relink)
 
 ### postgres
 POSTGRES_VERSION := 18.6
@@ -199,6 +223,12 @@ $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/post
 	rm -f $(AGE_DIR)/src/backend/parser/cypher_gram.y.bak \
 		$(AGE_DIR)/src/backend/parser/cypher_parser.c.bak \
 		$(AGE_DIR)/src/include/parser/cypher_kwlist.h.bak
+	# agtype.c's age_timestamp() uses clock_gettime, which MinGW's time.h
+	# does not declare; fall back to GetSystemTimeAsFileTime on Windows.
+	sed -i.bak \
+		-e 's|    clock_gettime(CLOCK_REALTIME, &ts);|#ifdef WIN32\n    { FILETIME ft; unsigned long long t; GetSystemTimeAsFileTime(\&ft); memcpy(\&t, \&ft, sizeof(t)); ts.tv_sec = (time_t)((t - 116444736000000000ULL) / 10000000ULL); ts.tv_nsec = (long)((t % 10000000ULL) * 100ULL); }\n#else\n    clock_gettime(CLOCK_REALTIME, \&ts);\n#endif|' \
+		$(AGE_DIR)/src/backend/utils/adt/agtype.c
+	rm -f $(AGE_DIR)/src/backend/utils/adt/agtype.c.bak
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
@@ -604,8 +634,9 @@ $(INSTALL_PREFIX)/share/extension/pgrouting.control: $(PGR_DIR)/CMakeLists.txt $
 	cmake --install $(PGR_BUILD)
 	# pgRouting builds libpgrouting as a CMake MODULE library, and CMake gives
 	# those the .so suffix on macOS while PostgreSQL looks for libpgrouting-3.8
-	# + DLSUFFIX (.dylib). Rename so $libdir/libpgrouting-3.8 resolves.
-	if [ -f $(INSTALL_PREFIX)/lib/libpgrouting-3.8.so ] && [ ! -e $(INSTALL_PREFIX)/lib/libpgrouting-3.8.dylib ]; then \
+	# + DLSUFFIX (.dylib). Rename on Darwin only — on Linux the .so name is
+	# exactly what PostgreSQL looks for.
+	if [ "$$(uname -s)" = Darwin ] && [ -f $(INSTALL_PREFIX)/lib/libpgrouting-3.8.so ] && [ ! -e $(INSTALL_PREFIX)/lib/libpgrouting-3.8.dylib ]; then \
 		mv $(INSTALL_PREFIX)/lib/libpgrouting-3.8.so $(INSTALL_PREFIX)/lib/libpgrouting-3.8.dylib; \
 	fi
 	$(call macos_relink)

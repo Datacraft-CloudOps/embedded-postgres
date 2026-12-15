@@ -64,6 +64,12 @@ test-command = "bash -x {project}/cibuildwheel_test.bash {project}"
 [tool.cibuildwheel.linux]
 # Inside the manylinux container: install bison/flex/perl before building.
 before-all = "bash pgbuild/prepare.sh && make"
+# No auditwheel repair: it would copy the shared libraries into a
+# <package>.libs directory and rewrite every rpath to match, but this wheel
+# carries its own relocatable pginstall tree (bin/ + lib/ + share/) whose
+# layout the Python layer and the $ORIGIN runpaths depend on. The
+# py3-none-linux_* tag from setup.py is kept as-is.
+repair-wheel-command = ""
 
 # armv7l (32-bit Raspberry Pi and friends): cibuildwheel calls it experimental;
 # the test extras have no wheels there, so run the dependency-free smoke test
