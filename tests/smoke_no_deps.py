@@ -65,15 +65,29 @@ def main() -> int:
                 print(f"{ext} extension files missing from wheel", file=sys.stderr)
                 return 1
         print("pg_cron/pg_stat_kcache files present (preload required at runtime)")
-        # Apache AGE: graph creation + one Cypher round-trip.
-        age = server.psql(
-            "set search_path = ag_catalog, \"$user\", public;"
-            " create extension if not exists age;"
-            " select create_graph('smoke_graph');"
-            " select * from cypher('smoke_graph', $$ CREATE (:Smoke {name: 'age'}) $$) as (a agtype);"
-            " select * from cypher('smoke_graph', $$ MATCH (n:Smoke) RETURN n.name $$) as (name agtype);",
-            on_error_stop=True,
-        )
+        # Apache AGE: graph creation + one Cypher round-trip. Stepwise so a
+        # failure names the statement (and dumps the server log tail) instead
+        # of surfacing as an opaque psql exit in CI.
+        import subprocess
+
+        age_steps = [
+            "set search_path = ag_catalog, \"$user\", public",
+            "create extension if not exists age",
+            "select create_graph('smoke_graph')",
+            "select * from cypher('smoke_graph', $$ CREATE (:Smoke {name: 'age'}) $$) as (a agtype)",
+            "select * from cypher('smoke_graph', $$ MATCH (n:Smoke) RETURN n.name $$) as (name agtype)",
+        ]
+        age = ""
+        for step in age_steps:
+            try:
+                age += server.psql(step + ";", on_error_stop=True)
+            except subprocess.CalledProcessError as exc:
+                print(f"AGE step failed: {step}\n{exc.stderr}", file=sys.stderr)
+                try:
+                    print("--- server log (tail) ---\n" + "\n".join(server.log.read_text().splitlines()[-40:]), file=sys.stderr)
+                except OSError:
+                    pass
+                return 1
         print(age.strip())
         if "age" not in age:
             print("AGE cypher round-trip failed", file=sys.stderr)

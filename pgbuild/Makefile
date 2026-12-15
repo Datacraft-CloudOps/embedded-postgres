@@ -229,6 +229,12 @@ $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/post
 		-e 's|    clock_gettime(CLOCK_REALTIME, &ts);|#ifdef WIN32\n    { FILETIME ft; unsigned long long t; GetSystemTimeAsFileTime(\&ft); memcpy(\&t, \&ft, sizeof(t)); ts.tv_sec = (time_t)((t - 116444736000000000ULL) / 10000000ULL); ts.tv_nsec = (long)((t % 10000000ULL) * 100ULL); }\n#else\n    clock_gettime(CLOCK_REALTIME, \&ts);\n#endif|' \
 		$(AGE_DIR)/src/backend/utils/adt/agtype.c
 	rm -f $(AGE_DIR)/src/backend/utils/adt/agtype.c.bak
+	# age_load.c uses realpath(), which MinGW does not have; resolve with
+	# GetFullPathNameA instead (strdup to match the free() at the call sites).
+	sed -i.bak \
+		-e 's|    resolved = realpath(path, NULL);|#ifdef WIN32\n    { char buf[PATH_MAX]; DWORD n = GetFullPathNameA(path, sizeof(buf), buf, NULL); resolved = (n > 0 \&\& n < sizeof(buf)) ? strdup(buf) : NULL; }\n#else\n    resolved = realpath(path, NULL);\n#endif|' \
+		$(AGE_DIR)/src/backend/utils/load/age_load.c
+	rm -f $(AGE_DIR)/src/backend/utils/load/age_load.c.bak
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
