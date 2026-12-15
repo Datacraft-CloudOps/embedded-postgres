@@ -258,7 +258,10 @@ pgxs-exts: $(INSTALL_PREFIX)/share/extension/pg_cron.control \
 # SQLite3 to read the proj.db it generates at build time. All three live in
 # $(DEPS_PREFIX), a build-only prefix: the postgis recipe copies the runtime
 # libraries and share/proj/proj.db into the shipped tree, so headers, grids
-# (775 MB) and CMake files never reach the wheel.
+# (775 MB) and CMake files never reach the wheel. Every CMake dep below
+passes -DCMAKE_INSTALL_LIBDIR=lib: on 64-bit manylinux CMake otherwise
+installs to lib64/, and the recipes (and PostGIS's --with-projdir) look in
+lib/.
 DEPS_PREFIX := $(PWD_NATIVE)/deps
 
 # macOS: an absolute install name such as
@@ -371,7 +374,7 @@ $(LIBXML2_SRC)/CMakeLists.txt: $(LIBXML2_SRC).tar.xz
 
 $(DEPS_PREFIX)/.libxml2: $(LIBXML2_SRC)/CMakeLists.txt
 	cmake -S $(LIBXML2_SRC) -B $(LIBXML2_SRC)/build $(CMAKE_GENERATOR) \
-		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) -DCMAKE_INSTALL_LIBDIR=lib \
 		-DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 		-DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF \
 		-DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_DOCS=OFF \
@@ -402,7 +405,7 @@ $(JSONC_DIR)/CMakeLists.txt: $(JSONC_TARBALL)
 
 $(DEPS_PREFIX)/.jsonc: $(JSONC_DIR)/CMakeLists.txt
 	cmake -S $(JSONC_DIR) -B $(JSONC_DIR)/build $(CMAKE_GENERATOR) \
-		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) -DCMAKE_INSTALL_LIBDIR=lib \
 		-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
 		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 		-DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DDISABLE_WERROR=ON
@@ -429,7 +432,7 @@ $(GEOS_SRC)/CMakeLists.txt: $(GEOS_SRC).tar.bz2
 
 $(DEPS_PREFIX)/.geos: $(GEOS_SRC)/CMakeLists.txt
 	cmake -S $(GEOS_SRC) -B $(GEOS_SRC)/build $(CMAKE_GENERATOR) \
-		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) -DCMAKE_INSTALL_LIBDIR=lib \
 		-DBUILD_TESTING=OFF -DBUILD_BENCHMARKS=OFF
 	cmake --build $(GEOS_SRC)/build --parallel $(JOBS)
 	cmake --install $(GEOS_SRC)/build
@@ -451,7 +454,7 @@ $(PROJ_SRC)/CMakeLists.txt: $(PROJ_SRC).tar.gz
 
 $(DEPS_PREFIX)/.proj: $(PROJ_SRC)/CMakeLists.txt $(DEPS_PREFIX)/.sqlite3
 	cmake -S $(PROJ_SRC) -B $(PROJ_SRC)/build $(CMAKE_GENERATOR) \
-		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(DEPS_PREFIX) -DCMAKE_INSTALL_LIBDIR=lib \
 		-DBUILD_TESTING=OFF -DENABLE_TIFF=OFF -DENABLE_CURL=OFF -DBUILD_APPS=OFF \
 		-DBUILD_PROJSYNC=OFF -DNLOHMANN_JSON_ORIGIN=internal \
 		-DEXE_SQLITE3=$(DEPS_PREFIX)/bin/sqlite3 \
