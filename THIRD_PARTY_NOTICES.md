@@ -46,6 +46,19 @@ The wheels contain the **pgvector** extension, <https://github.com/pgvector/pgve
 Copyright (c) 2021-2026 Andrew Kane, distributed under the PostgreSQL License
 (same terms as above).
 
+## Apache AGE and PGXS extensions
+
+The wheels contain the **Apache AGE** graph extension
+(<https://github.com/apache/age>, Apache License 2.0) and standalone
+PGXS extensions built from their upstream sources: **pg_cron**
+(citusdata/pg_cron), **hypopg** (hypopg/hypopg), **pg_qualstats** and
+**pg_stat_kcache** (powa-team), **rum** (postgrespro/rum), **ip4r**
+(petere/ip4r, with a downstream PostgreSQL-18 TRUE/FALSE compat patch
+applied at build time), **semver** (theory/pg-semver), **pgtap**
+(theory/pgtap), and **pg_partman** (pgpartman/pg_partman). Each keeps
+its upstream license (see the LICENSE file in each source tree; most
+are the PostgreSQL License, MIT, or Apache-2.0).
+
 ## System libraries
 
 Linux wheels may carry copies of shared libraries the PostgreSQL binaries link

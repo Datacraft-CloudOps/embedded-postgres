@@ -44,6 +44,38 @@ def main() -> int:
             print("pgvector did not load", file=sys.stderr)
             return 1
         print(server.psql("create extension if not exists pg_stat_statements;").strip())
+        # Bundled tier-A extensions must at least create cleanly. pg_cron and
+        # pg_stat_kcache additionally require shared_preload_libraries at
+        # runtime, so for those we only assert the extension files shipped.
+        for ext in ("hypopg", "pg_qualstats", "rum", "ip4r", "semver", "pgtap", "pg_partman"):
+            out = server.psql(
+                f"create extension if not exists {ext};"
+                f" select extversion from pg_extension where extname = '{ext}';"
+            )
+            print(ext, out.strip().splitlines()[-1] if out.strip() else out)
+            if "ERROR" in out:
+                print(f"{ext} did not load", file=sys.stderr)
+                return 1
+        from embedded_postgres._commands import POSTGRES_BIN_PATH
+
+        ext_dir = POSTGRES_BIN_PATH.parent.parent / "share" / "extension"
+        for ext in ("pg_cron", "pg_stat_kcache"):
+            if not (ext_dir / f"{ext}.control").exists():
+                print(f"{ext} extension files missing from wheel", file=sys.stderr)
+                return 1
+        print("pg_cron/pg_stat_kcache files present (preload required at runtime)")
+        # Apache AGE: graph creation + one Cypher round-trip.
+        age = server.psql(
+            "set search_path = ag_catalog, \"$user\", public;"
+            " create extension if not exists age;"
+            " select create_graph('smoke_graph');"
+            " select * from cypher('smoke_graph', $$ CREATE (:Smoke {name: 'age'}) $$) as (a agtype);"
+            " select * from cypher('smoke_graph', $$ MATCH (n:Smoke) RETURN n.name $$) as (name agtype);"
+        )
+        print(age.strip())
+        if "age" not in age:
+            print("AGE cypher round-trip failed", file=sys.stderr)
+            return 1
         # The timezone database must be in the wheel: without it the server
         # knows only GMT and refuses "timezone = 'UTC'" (18.6.0/18.6.1 on Windows).
         kyiv = server.psql("set timezone to 'Europe/Kyiv'; select now() at time zone 'UTC' is not null;")

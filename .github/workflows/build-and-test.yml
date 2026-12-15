@@ -68,6 +68,13 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install winflexbison3 --no-progress -y
 
+      # AGE's parser generation needs GNU bison >= 3; Apple's bundled
+      # bison 2.3 rejects its flags. pgbuild/Makefile prefers the
+      # Homebrew bison on Darwin when present.
+      - name: Install Bison (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bison
+
       - name: Toolchain report
         shell: bash
         run: |

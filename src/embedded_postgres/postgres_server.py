@@ -7,6 +7,7 @@ import os
 import logging
 import platform
 import psutil
+import re
 import time
 
 from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
@@ -16,6 +17,60 @@ if platform.system() != 'Windows':
     from .utils import ensure_user_exists, ensure_prefix_permissions, ensure_folder_permissions
 
 _logger = logging.getLogger('embedded_postgres')
+
+_BUNDLED_PG_MAJOR : Optional[int] = None
+
+
+def _bundled_pg_major() -> int:
+    """Major version of the bundled postgres binary (cached)."""
+    global _BUNDLED_PG_MAJOR
+    if _BUNDLED_PG_MAJOR is None:
+        out = subprocess.check_output([str(POSTGRES_BIN_PATH / 'postgres'), '-V'], text=True)
+        m = re.search(r'PostgreSQL (\d+)', out)
+        if not m:
+            raise RuntimeError(f'could not parse bundled postgres version from: {out.strip()!r}')
+        _BUNDLED_PG_MAJOR = int(m.group(1))
+    return _BUNDLED_PG_MAJOR
+
+
+def prepare_pgdata(pgdata : Union[Path, str], expected_major : Optional[int] = None) -> Path:
+    """Create and validate a pgdata directory. Idempotent and race-safe
+    across processes (mkdir exist_ok).
+
+    - Missing parents and the leaf are created automatically.
+    - On POSIX the leaf is tightened to 0o700 when it has group/world
+      access (PostgreSQL refuses data dirs more permissive than 0750).
+      Only the leaf is chmodded, never parents.
+    - A path that exists as a non-directory, a non-empty directory
+      without PG_VERSION, or a pgdata initialized by a different
+      PostgreSQL major raises a clear error instead of a cryptic
+      initdb/server failure. User data is never deleted here.
+    """
+    pgdata = Path(pgdata).expanduser().resolve()
+    if pgdata.exists() and not pgdata.is_dir():
+        raise ValueError(f'pgdata path exists and is not a directory: {pgdata}')
+    pgdata.mkdir(parents=True, exist_ok=True)
+    if platform.system() != 'Windows' and pgdata.stat().st_mode & 0o077:
+        pgdata.chmod(0o700)
+    version_file = pgdata / 'PG_VERSION'
+    if version_file.exists():
+        found = version_file.read_text().strip()
+        expected = str(expected_major if expected_major is not None else _bundled_pg_major())
+        if found.split('.')[0] != expected:
+            raise RuntimeError(
+                f'pgdata at {pgdata} was initialized by PostgreSQL {found}, but this '
+                f'embedded-postgres bundles PostgreSQL {expected}. Move the old pgdata '
+                f'aside (or delete it) and retry, or upgrade with pg_upgrade.')
+    else:
+        entries = sorted(p.name for p in pgdata.iterdir())
+        if entries:
+            shown = ', '.join(entries[:5]) + (f', ... (+{len(entries) - 5} more)' if len(entries) > 5 else '')
+            raise ValueError(
+                f'pgdata directory {pgdata} exists, is not empty, and has no PG_VERSION '
+                f'file, so it is not a PostgreSQL data directory (contains: {shown}). '
+                f'Point pgdata at a new or empty directory.')
+    return pgdata
+
 
 class PostgresServer:
     """ Provides a common interface for interacting with a server.
@@ -266,8 +321,9 @@ class PostgresServer:
 def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' ) -> PostgresServer:
     """ Returns handle to postgresql server instance for the given pgdata directory.
     Args:
-        pgdata: pddata directory. If the pgdata directory does not exist, it will be created, but its
-        parent must exists and be a valid directory.
+        pgdata: pddata directory. If the pgdata directory (or its parents) do not exist, they
+        will be created; the leaf is tightened to 0o700 on POSIX. See prepare_pgdata()
+        for the validation errors raised for unsuitable paths.
         cleanup_mode: If 'stop', the server will be stopped when the last handle is closed (default)
                         If 'delete', the server will be stopped and the pgdata directory will be deleted.
                         If None, the server will not be stopped or deleted.
@@ -275,15 +331,7 @@ def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' 
         To create a temporary server, use mkdtemp() to create a temporary directory and pass it as pg_data,
         and set cleanup_mode to 'delete'.
     """
-    if isinstance(pgdata, str):
-        pgdata = Path(pgdata)
-    pgdata = pgdata.expanduser().resolve()
-
-    if not pgdata.parent.exists():
-        raise FileNotFoundError(f"Parent directory of pgdata does not exist: {pgdata.parent}")
-
-    if not pgdata.exists():
-        pgdata.mkdir(parents=False, exist_ok=False)
+    pgdata = prepare_pgdata(pgdata)
 
     if pgdata in PostgresServer._instances:
         return PostgresServer._instances[pgdata]

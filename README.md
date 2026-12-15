@@ -21,7 +21,11 @@ PostgreSQL 16.2 in mid-2024. The goals that justify a separate project:
 - **current PostgreSQL** (18.6 today), with minor releases picked up as they ship;
 - **Linux aarch64 and armv7l** wheels next to x86_64, macOS and Windows;
 - **one wheel per platform** (`py3-none-<platform>`) instead of one per Python version;
-- **contrib** modules such as `pg_stat_statements` shipped alongside `pgvector`.
+- **contrib** modules such as `pg_stat_statements` shipped alongside `pgvector`,
+  **Apache AGE** (openCypher graph), and a tier of standalone PGXS extensions
+  (`pg_cron`, `hypopg`, `pg_qualstats`, `pg_stat_kcache`, `rum`, `ip4r`,
+  `semver`, `pgtap`, `pg_partman`). Note `pg_cron` and `pg_stat_kcache` need
+  `shared_preload_libraries` set to take effect at runtime.
 
 Current state (2026-09-07): PostgreSQL 18.6 + pgvector 0.8.6 build and pass
 the test suite on six targets — `manylinux_2_28` x86_64 and aarch64,
