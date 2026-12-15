@@ -27,6 +27,12 @@ else
 CMAKE_GENERATOR :=
 endif
 
+comma := ,
+# PostGIS's configure link-tests against the deps prefix; the test binary
+# needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
+# MinGW has no rpath concept, and macos_relink drops absolute rpaths again.
+POSTGIS_RPATH := $(if $(IS_MSYS),,-Wl$(comma)-rpath$(comma)$(PWD_NATIVE)/deps/lib)
+
 # Debug symbols are a large share of what the build produces (postgres alone
 # carries ~1 MB of DWARF), and nothing in the wheel is meant to be debugged.
 # `strip -x` drops locals and debug info but keeps the external symbols
@@ -167,7 +173,7 @@ $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/post
 		-e 's/DELETE DESC DESCENDING/AGE_DELETE DESC DESCENDING/' \
 		-e 's/detach_opt DELETE expr_list/detach_opt AGE_DELETE expr_list/' \
 		-e 's/| DELETE /| AGE_DELETE /' \
-		-e 's/^    | STRING$/    | AGE_STRING/' \
+		-e 's/^    | STRING$$/    | AGE_STRING/' \
 		-e 's/    uint nlen = 0;/    unsigned int nlen = 0;/' \
 		$(AGE_DIR)/src/backend/parser/cypher_gram.y
 	sed -i.bak -e 's/^        STRING,/        AGE_STRING,/' -e 's/^        CHAR,/        AGE_CHAR,/' \
@@ -490,7 +496,7 @@ $(POSTGIS_SRC)/configure: $(POSTGIS_SRC).tar.gz
 # `make install` tries /usr/local/share/man and fails. Nothing in the wheel
 # needs them, so the recipe deletes the directory again.
 $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DEPS_PREFIX)/.proj $(DEPS_PREFIX)/.libxml2 $(DEPS_PREFIX)/.jsonc
-	cd $(POSTGIS_SRC) && LDFLAGS="-L$(DEPS_PREFIX)/lib" ./configure \
+	cd $(POSTGIS_SRC) && LDFLAGS="-L$(DEPS_PREFIX)/lib $(POSTGIS_RPATH)" ./configure \
 		--prefix=$(INSTALL_PREFIX) \
 		--with-pgconfig=$(INSTALL_PREFIX)/bin/pg_config \
 		--with-geosconfig=$(DEPS_PREFIX)/bin/geos-config \
@@ -500,7 +506,8 @@ $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DE
 		--mandir=$(INSTALL_PREFIX)/share/man \
 		--without-raster --without-topology --without-protobuf \
 		--without-sfcgal --without-address-standardizer --without-tiger \
-		--disable-nls
+		--disable-nls \
+	|| { echo "=== postgis config.log (tail) ==="; tail -100 config.log; exit 1; }
 
 $(INSTALL_PREFIX)/share/extension/postgis.control: $(POSTGIS_SRC)/config.status
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) -j$(JOBS)
