@@ -28,6 +28,18 @@ CMAKE_GENERATOR :=
 endif
 
 comma := ,
+# macOS: clang needs the SDK that belongs to the selected Xcode. An inherited
+# SDKROOT can be stale (pointing at an SDK a later Xcode removed) or unset in
+# a bare shell, and either way clang then fails on the most basic headers.
+# xcrun knows the right directory (it follows xcode-select), so use it
+# whenever SDKROOT does not point at a real SDK.
+ifeq ($(shell uname -s),Darwin)
+# xcrun echoes back whatever SDKROOT says, even when it does not exist, so it
+# has to be unset for xcrun to report the SDK of the selected Xcode.
+SDKROOT := $(if $(wildcard $(SDKROOT)),$(SDKROOT),$(shell env -u SDKROOT xcrun --show-sdk-path 2>/dev/null))
+export SDKROOT
+endif
+
 # PostGIS's configure link-tests against the deps prefix; the test binary
 # needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
 # MinGW has no rpath concept, and macos_relink drops absolute rpaths again.
@@ -299,6 +311,10 @@ ip4r-src/Makefile:
 	git clone --depth 1 --branch '2.0.2' https://github.com/petere/ip4r.git ip4r-src
 $(INSTALL_PREFIX)/share/extension/ip4r.control: ip4r-src/Makefile $(INSTALL_PREFIX)/bin/postgres
 	sed -i.bak -e 's/FALSE/false/g' -e 's/TRUE/true/g' ip4r-src/*.c ip4r-src/*.h
+	# MinGW's headers have no ffs(); GCC's __builtin_ffs is the same function.
+	if [ -n "$(IS_MSYS)" ]; then \
+		sed -i.bak 's/    int fbit = ffs(d);/#ifdef _WIN32\n    int fbit = __builtin_ffs(d);\n#else\n    int fbit = ffs(d);\n#endif/' ip4r-src/ip4r_funcs.h; \
+	fi
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C ip4r-src PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
