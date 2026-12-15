@@ -153,11 +153,41 @@ else
 AGE_LIB := age.so
 endif
 
+# AGE does not compile under MinGW as shipped: its bison tokens STRING and
+# CHAR collide with the STRING/CHAR typedefs in winnt.h, DELETE is a macro
+# there, and cypher_gram.y uses `uint`, which POSIX provides and MinGW does
+# not. Rename the three tokens (grammar, cypher_parser.c's type_map and the
+# keyword list must agree) and spell the type out. Idempotent seds, applied
+# only on Windows.
+ifeq ($(IS_MSYS),1)
+$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+	sed -i.bak \
+		-e 's/%token <string> DECIMAL STRING/%token <string> DECIMAL AGE_STRING/' \
+		-e 's/%token <character> CHAR/%token <character> AGE_CHAR/' \
+		-e 's/DELETE DESC DESCENDING/AGE_DELETE DESC DESCENDING/' \
+		-e 's/detach_opt DELETE expr_list/detach_opt AGE_DELETE expr_list/' \
+		-e 's/| DELETE /| AGE_DELETE /' \
+		-e 's/^    | STRING$/    | AGE_STRING/' \
+		-e 's/    uint nlen = 0;/    unsigned int nlen = 0;/' \
+		$(AGE_DIR)/src/backend/parser/cypher_gram.y
+	sed -i.bak -e 's/^        STRING,/        AGE_STRING,/' -e 's/^        CHAR,/        AGE_CHAR,/' \
+		$(AGE_DIR)/src/backend/parser/cypher_parser.c
+	sed -i.bak 's/PG_KEYWORD("delete", DELETE,/PG_KEYWORD("delete", AGE_DELETE,/' \
+		$(AGE_DIR)/src/include/parser/cypher_kwlist.h
+	rm -f $(AGE_DIR)/src/backend/parser/cypher_gram.y.bak \
+		$(AGE_DIR)/src/backend/parser/cypher_parser.c.bak \
+		$(AGE_DIR)/src/include/parser/cypher_kwlist.h.bak
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
+		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
+		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
+		&& $(MAKE) -C $(AGE_DIR) install BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)'
+else
 $(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
 		&& $(MAKE) -C $(AGE_DIR) install BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)'
+endif
 
 .PHONY: age
 age: postgres $(INSTALL_PREFIX)/lib/$(AGE_LIB)
@@ -301,7 +331,9 @@ SQLITE_VERSION := 3500200
 SQLITE_URL := https://sqlite.org/2025/sqlite-amalgamation-$(SQLITE_VERSION).zip
 SQLITE_DIR := sqlite-amalgamation-$(SQLITE_VERSION)
 SQLITE_CC := $(shell command -v cc 2>/dev/null || command -v gcc)
-SQLITE_SHELL_LIBS := $(if $(filter Darwin,$(shell uname -s)),,-ldl -lpthread)
+# -lm: shell.c calls ceil/floor; glibc only gained them in libc with 2.34, and
+# manylinux_2_28 still has the older split. macOS folds libm into libSystem.
+SQLITE_SHELL_LIBS := $(if $(filter Darwin,$(shell uname -s)),,-ldl -lpthread -lm)
 
 $(SQLITE_DIR).zip:
 	curl -L -o $@ $(SQLITE_URL)
