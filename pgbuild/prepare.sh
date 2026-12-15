@@ -23,6 +23,9 @@ for tool in "${REQUIRED[@]}"; do
     case "$tool" in
         bison) command -v "${BISON:-bison}" >/dev/null 2>&1 || missing+=(bison) ;;
         flex)  command -v "${FLEX:-flex}" >/dev/null 2>&1 || missing+=(flex) ;;
+        # pgRouting's update-file generator needs the version module, which
+        # manylinux's minimal perl does not ship; the full perl package does.
+        perl)  command -v perl >/dev/null 2>&1 && perl -Mversion -e1 >/dev/null 2>&1 || missing+=(perl) ;;
         *)     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool") ;;
     esac
 done
@@ -67,6 +70,7 @@ esac
 for tool in "${REQUIRED[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || { echo "prepare: $tool still missing" >&2; exit 1; }
 done
+perl -Mversion -e1 >/dev/null 2>&1 || { echo "prepare: perl version module still missing" >&2; exit 1; }
 bison --version | head -1
 flex --version | head -1
 cmake --version | head -1
