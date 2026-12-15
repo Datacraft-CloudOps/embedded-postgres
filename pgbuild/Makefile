@@ -312,8 +312,11 @@ ip4r-src/Makefile:
 $(INSTALL_PREFIX)/share/extension/ip4r.control: ip4r-src/Makefile $(INSTALL_PREFIX)/bin/postgres
 	sed -i.bak -e 's/FALSE/false/g' -e 's/TRUE/true/g' ip4r-src/*.c ip4r-src/*.h
 	# MinGW's headers have no ffs(); GCC's __builtin_ffs is the same function.
+	# Every header that uses it (ip4r_funcs.h, ip6r_funcs.h, ...) is patched.
 	if [ -n "$(IS_MSYS)" ]; then \
-		sed -i.bak 's/    int fbit = ffs(d);/#ifdef _WIN32\n    int fbit = __builtin_ffs(d);\n#else\n    int fbit = ffs(d);\n#endif/' ip4r-src/ip4r_funcs.h; \
+		for h in ip4r-src/*.h; do \
+			sed -i.bak 's/\([^_A-Za-z0-9]\)ffs(/\1__builtin_ffs(/g' "$$h"; \
+		done; \
 	fi
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \

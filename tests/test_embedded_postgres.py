@@ -70,6 +70,20 @@ def _check_server(pg : embedded_postgres.PostgresServer) -> int:
     _check_sqlalchemy_works(pg)
     return postmaster_info.pid
 
+def _wait_pid_gone(pid : int, timeout : float = 10.0) -> bool:
+    """ True once pid no longer exists.
+
+        pg_ctl -w stop returns when the postmaster has exited, but the pid can
+        linger as a zombie until its parent reaps it, and psutil.pid_exists
+        counts zombies as running. Give the reaper a moment instead of
+        asserting on a race.
+    """
+    import time
+    deadline = time.time() + timeout
+    while process_is_running(pid) and time.time() < deadline:
+        time.sleep(0.1)
+    return not process_is_running(pid)
+
 def _kill_server(pid : Union[int,psutil.Process,None]) -> None:
     if pid is None:
         return
@@ -113,14 +127,14 @@ def test_get_server():
             with embedded_postgres.get_server(tmpdir) as pg:
                 pid = _check_server(pg)
 
-            assert not process_is_running(pid)
+            assert _wait_pid_gone(pid)
             assert pg.pgdata.exists()
 
             # check case when pgdata dir is already initialized
             with embedded_postgres.get_server(tmpdir) as pg:
                 pid = _check_server(pg)
 
-            assert not process_is_running(pid)
+            assert _wait_pid_gone(pid)
             assert pg.pgdata.exists()
         finally:
             _kill_server(pid)
@@ -137,7 +151,7 @@ def test_reentrant():
 
                 _check_server(pg)
 
-            assert not process_is_running(pid)
+            assert _wait_pid_gone(pid)
             assert pg.pgdata.exists()
         finally:
             _kill_server(pid)
@@ -166,7 +180,7 @@ def test_unix_domain_socket():
                 with embedded_postgres.get_server(tmpdir) as pg:
                     pid = _check_server(pg)
 
-                assert not process_is_running(pid)
+                assert _wait_pid_gone(pid)
                 assert pg.pgdata.exists()
                 if len(prefix) > 120:
                     assert str(tmpdir) not in pg.get_uri()
@@ -232,7 +246,7 @@ def test_cleanup_delete():
             with embedded_postgres.get_server(tmpdir, cleanup_mode='delete') as pg:
                 pid = _check_server(pg)
 
-            assert not process_is_running(pid)
+            assert _wait_pid_gone(pid)
             assert not pg.pgdata.exists()
         finally:
             _kill_server(pid)
@@ -418,7 +432,7 @@ def test_multiprocess_shared():
                 # check server still works
                 _check_server(pg)
 
-            assert not process_is_running(server_pid_parent)
+            assert _wait_pid_gone(server_pid_parent)
     finally:
         _kill_server(pid)
 
