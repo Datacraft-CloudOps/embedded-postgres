@@ -36,10 +36,18 @@ def main() -> int:
         if "PostgreSQL 18." not in version:
             print("unexpected server version", file=sys.stderr)
             return 1
-        vector = server.psql(
-            "create extension if not exists vector;"
-            " select extversion from pg_extension where extname = 'vector';"
-        )
+        # Extension discovery is pure control-file reading, and on the 32-bit
+        # target this smoke test is the only coverage there is: exercise it
+        # before psql has to guess what is installed.
+        bundled = embedded_postgres.list_extensions()
+        if len(bundled) < 40 or not embedded_postgres.has_extension("pgvector"):
+            print(f"extension discovery looks wrong: {len(bundled)} bundled", file=sys.stderr)
+            return 1
+        print("extensions discovered:", len(bundled))
+        if server.create_extension("pgvector") != "vector":
+            print("create_extension('pgvector') did not resolve to 'vector'", file=sys.stderr)
+            return 1
+        vector = server.psql("select extversion from pg_extension where extname = 'vector';")
         print(vector.strip())
         if "0.8" not in vector:
             print("pgvector did not load", file=sys.stderr)

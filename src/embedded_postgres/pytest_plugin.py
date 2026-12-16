@@ -18,6 +18,9 @@ Options:
 ``--pgdata=PATH``      use (or create) this cluster instead of a temporary one
 ``--pg-cleanup-mode``  auto (default), stop, delete or none
 ``--pg-config=K=V``    a PostgreSQL setting applied at start; repeatable
+``--pg-extension=NAME`` enable this extension once per session; repeatable
+``--pg-port=PORT``     TCP port for the session server
+``--pg-host=HOST``     listen on this host (TCP) instead of the Unix socket
 """
 
 from contextlib import suppress
@@ -42,6 +45,15 @@ def pytest_addoption(parser) -> None:
     group.addoption(
         '--pg-config', dest='pg_config', action='append', default=[], metavar='KEY=VALUE',
         help='PostgreSQL setting applied at server start, e.g. fsync=off; repeatable')
+    group.addoption(
+        '--pg-extension', dest='pg_extension', action='append', default=[], metavar='NAME',
+        help='enable this extension once for the session, e.g. pgvector; repeatable')
+    group.addoption(
+        '--pg-port', dest='pg_port', type=int, default=None, metavar='PORT',
+        help='TCP port for the session server')
+    group.addoption(
+        '--pg-host', dest='pg_host', default=None, metavar='HOST',
+        help='listen on HOST (TCP) instead of a Unix socket')
 
 
 def parse_config_items(items) -> Dict[str, str]:
@@ -64,11 +76,18 @@ def _cleanup_mode(config) -> Optional[str]:
 @pytest.fixture(scope='session')
 def pg(request) -> PostgresServer:
     config = parse_config_items(request.config.getoption('pg_config'))
+    extensions = request.config.getoption('pg_extension')
     with get_server(
         request.config.getoption('pgdata'),
         cleanup_mode=_cleanup_mode(request.config),
         config=config or None,
+        # An extension that needs preloading gets it automatically.
+        preload=extensions or None,
+        port=request.config.getoption('pg_port'),
+        host=request.config.getoption('pg_host'),
     ) as server:
+        if extensions:
+            server.create_extensions(extensions)
         yield server
 
 

@@ -2,14 +2,17 @@
 
 These cover the pieces that used to be reachable only through a live server:
 setting rendering, cleanup-mode resolution, identifier quoting, the PID list,
-and the pytest plugin's option parsing.
+extension discovery, and the pytest plugin's option parsing.
 """
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
 import embedded_postgres
+from embedded_postgres import extensions
 from embedded_postgres.postgres_server import (
     _quote_ident,
     _resolve_cleanup_mode,
@@ -138,3 +141,128 @@ def test_parse_config_items_rejects_malformed(bad):
 def test_command_names_exist(name):
     """Present even when the binaries are not built, so imports keep working."""
     assert hasattr(embedded_postgres, name)
+
+
+# -- extension discovery -----------------------------------------------------
+#
+# The install tree is patched to a temporary directory so these stay pure: the
+# logic is "read the control files PostgreSQL reads", which needs no build.
+
+def _write_control(directory, name, version='1.0'):
+    (directory / f'{name}.control').write_text(
+        f"comment = '{name}'\ndefault_version = '{version}'\n")
+
+
+@pytest.fixture
+def fake_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(extensions, 'EXTENSION_DIR', tmp_path)
+    return tmp_path
+
+
+def test_list_extensions_reports_the_default_version(fake_tree):
+    _write_control(fake_tree, 'vector', '0.8.6')
+    _write_control(fake_tree, 'postgis', '3.6.4')
+    assert extensions.list_extensions() == {'postgis': '3.6.4', 'vector': '0.8.6'}
+
+
+def test_versioned_control_files_are_one_extension(fake_tree):
+    """postgis--3.6.4.control and postgis.control name the same extension."""
+    _write_control(fake_tree, 'postgis', '3.6.4')
+    (fake_tree / 'postgis--3.5.0.control').write_text("default_version = '3.5.0'\n")
+    assert extensions.list_extensions() == {'postgis': '3.6.4'}
+
+
+def test_has_extension_accepts_the_project_name_and_any_case(fake_tree):
+    _write_control(fake_tree, 'vector')
+    for name in ('vector', 'pgvector', 'PGVector', 'vector.control', ' pgvector '):
+        assert extensions.has_extension(name), name
+
+
+def test_has_extension_is_false_for_anything_unbundled(fake_tree):
+    _write_control(fake_tree, 'vector')
+    assert not extensions.has_extension('timescaledb')
+
+
+@pytest.mark.parametrize('given,expected', [
+    ('pgvector', 'vector'),
+    ('pg_vector', 'vector'),
+    ('vector', 'vector'),
+    ('h3-pg', 'h3'),
+    ('h3_pg', 'h3'),
+    ('PostGIS', 'postgis'),
+])
+def test_get_extension_create_name_resolves_aliases(fake_tree, given, expected):
+    _write_control(fake_tree, 'vector')
+    _write_control(fake_tree, 'h3')
+    _write_control(fake_tree, 'postgis')
+    assert extensions.get_extension_create_name(given) == expected
+
+
+def test_get_extension_path_points_at_the_control_file(fake_tree):
+    _write_control(fake_tree, 'vector')
+    assert extensions.get_extension_path('pgvector') == fake_tree / 'vector.control'
+    assert extensions.get_extension_path('nope') is None
+
+
+def test_unknown_extension_suggests_the_close_name(fake_tree):
+    _write_control(fake_tree, 'vector')
+    with pytest.raises(ValueError, match='Did you mean'):
+        extensions.get_extension_create_name('vectors')
+
+
+def test_unbuilt_checkout_says_how_to_build_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(extensions, 'EXTENSION_DIR', tmp_path / 'missing')
+    assert extensions.list_extensions() == {}
+    assert not extensions.has_extension('vector')
+    with pytest.raises(ValueError, match='make'):
+        extensions.get_extension_create_name('vector')
+
+
+@pytest.mark.skipif(not extensions.EXTENSION_DIR.is_dir(),
+                    reason='extension tree not built in this checkout')
+def test_the_shipped_wheel_bundles_what_the_readme_claims():
+    names = extensions.list_extensions()
+    assert len(names) > 40
+    for expected in ('age', 'h3', 'ip4r', 'pg_cron', 'pg_partman', 'pgrouting',
+                     'postgis', 'rum', 'vector'):
+        assert expected in names, expected
+    assert extensions.get_extension_create_name('pgvector') == 'vector'
+
+
+# -- build and integration introspection -------------------------------------
+
+def test_build_info_describes_the_wheel_without_a_server():
+    info = embedded_postgres.build_info()
+    assert info['postgres_version'] == '18.6'
+    assert info['platform'] == sys.platform
+    assert isinstance(info['extensions'], dict) and len(info['extensions']) > 40
+
+
+def test_pg_config_reads_the_bundled_binary():
+    libdir = embedded_postgres.pg_config('pkglibdir')
+    assert libdir.endswith('lib')
+    assert embedded_postgres.pg_config('pgxs').endswith('pgxs.mk')
+
+
+def test_pgxs_env_points_make_at_this_wheel():
+    env = embedded_postgres.pgxs_env({'PATH': '/usr/bin'})
+    assert env['PG_CONFIG'].endswith('pg_config')
+    assert env['PATH'].startswith(str(Path(env['PG_CONFIG']).parent))
+    assert '/usr/bin' in env['PATH']
+
+
+def test_pgxs_env_does_not_mutate_the_base_mapping():
+    base = {'PATH': '/usr/bin'}
+    embedded_postgres.pgxs_env(base)
+    assert base == {'PATH': '/usr/bin'}
+
+
+def test_list_servers_is_empty_before_anything_starts():
+    assert embedded_postgres.list_servers() == []
+
+
+def test_dsn_quoting_survives_awkward_passwords():
+    from embedded_postgres.postgres_server import _quote_dsn_value
+    assert _quote_dsn_value('password=plain') == 'password=plain'
+    assert _quote_dsn_value("password=a b") == "password='a b'"
+    assert _quote_dsn_value("password=it's") == "password='it\\'s'"

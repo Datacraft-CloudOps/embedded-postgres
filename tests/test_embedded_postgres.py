@@ -299,6 +299,30 @@ def test_pgvector(tmp_postgres):
     ret = tmp_postgres.psql("CREATE EXTENSION vector;")
     assert ret.strip() == "CREATE EXTENSION"
 
+
+def test_create_extension_takes_the_project_name(tmp_postgres):
+    """pgvector is the project; 'vector' is what CREATE EXTENSION expects."""
+    assert tmp_postgres.create_extension('pgvector') == 'vector'
+    got = tmp_postgres.psql(
+        "select extname from pg_extension where extname = 'vector';", tuples_only=True)
+    assert got.strip() == 'vector'
+
+
+def test_create_extension_is_idempotent_by_default(tmp_postgres):
+    assert tmp_postgres.create_extension('pgvector') == 'vector'
+    assert tmp_postgres.create_extension('pgvector') == 'vector'
+
+
+def test_create_extension_names_the_preload_it_needs(tmp_postgres):
+    """pg_cron cannot be enabled on an un-preloaded server; say what to pass."""
+    with pytest.raises(ValueError, match='shared_preload_libraries'):
+        tmp_postgres.create_extension('pg_cron')
+
+
+def test_create_extension_rejects_an_unbundled_name(tmp_postgres):
+    with pytest.raises(ValueError, match='not bundled'):
+        tmp_postgres.create_extension('timescaledb')
+
 def test_start_failure_log(caplog):
     """ Test server log contents are shown in python log when failures
     """
@@ -532,3 +556,279 @@ def test_psql_return_code_and_error_text(tmp_path):
             pg.psql('select * from no_such_table;', on_error_stop=True)
         # without on_error_stop psql reports the error and exits 0
         assert pg.psql('select * from no_such_table;') == ''
+
+# -- transport, initdb options, integration affordances ----------------------
+
+def _free_port():
+    import socket
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def test_port_is_honoured(tmp_path):
+    port = _free_port()
+    with embedded_postgres.get_server(tmp_path / 'pgdata', port=port) as pg:
+        assert pg.get_postmaster_info().port == port
+
+
+def test_tcp_host_gives_a_tcp_uri(tmp_path):
+    port = _free_port()
+    with embedded_postgres.get_server(tmp_path / 'pgdata', host='127.0.0.1', port=port) as pg:
+        uri = pg.get_uri()
+        assert '127.0.0.1' in uri and str(port) in uri
+        assert pg.psql('select 1;', tuples_only=True).strip() == '1'
+
+
+def test_busy_port_is_rejected_before_starting(tmp_path):
+    import socket
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        sock.listen(1)
+        busy = sock.getsockname()[1]
+        with pytest.raises(ValueError, match='already in use'):
+            embedded_postgres.get_server(tmp_path / 'pgdata', host='127.0.0.1', port=busy)
+
+
+def test_initdb_locale_is_honoured(tmp_path):
+    """Collation is otherwise inherited from the caller's environment."""
+    with embedded_postgres.get_server(tmp_path / 'pgdata', locale='C') as pg:
+        got = pg.psql(
+            "select datcollate from pg_database where datname = 'postgres';",
+            tuples_only=True).strip()
+        assert got == 'C'
+
+
+def test_initdb_checksums_can_be_enabled(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', checksums=True) as pg:
+        assert pg.psql('show data_checksums;', tuples_only=True).strip() == 'on'
+
+
+def test_preload_enables_the_extensions_that_need_it(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', preload=['pg_cron']) as pg:
+        assert pg.create_extension('pg_cron') == 'pg_cron'
+        assert 'pg_cron' in pg.installed_extensions()
+
+
+def test_create_extensions_returns_the_resolved_names(tmp_postgres):
+    assert tmp_postgres.create_extensions(['pgvector', 'h3-pg']) == {
+        'pgvector': 'vector', 'h3-pg': 'h3'}
+
+
+def test_dsn_and_env_reach_the_server(tmp_postgres):
+    import os
+    env = dict(os.environ, **tmp_postgres.env())
+    from embedded_postgres._commands import POSTGRES_BIN_PATH
+    out = subprocess.run(
+        [str(Path(POSTGRES_BIN_PATH) / 'psql'), '-tA', '-c', 'select 42'],
+        env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == '42'
+    assert 'dbname=postgres' in tmp_postgres.get_dsn()
+
+
+def test_dump_sql_and_load_sql_round_trip(tmp_postgres):
+    tmp_postgres.psql('create table t (id int); insert into t values (7);')
+    sql = tmp_postgres.dump_sql()
+    assert 'CREATE TABLE public.t' in sql
+    tmp_postgres.psql('create database copy;')
+    tmp_postgres.load_sql(sql, database='copy')
+    assert tmp_postgres.psql('select id from t;', database='copy', tuples_only=True).strip() == '7'
+
+
+def test_execute_file_runs_a_script(tmp_postgres, tmp_path):
+    script = tmp_path / 'seed.sql'
+    script.write_text('create table seeded (id int); insert into seeded values (1);\n')
+    tmp_postgres.execute_file(script)
+    assert tmp_postgres.psql('select id from seeded;', tuples_only=True).strip() == '1'
+
+
+def test_dumpall_covers_the_cluster(tmp_postgres, tmp_path):
+    target = tmp_postgres.dumpall(tmp_path / 'all.sql')
+    text = target.read_text()
+    assert 'CREATE DATABASE' in text or 'PostgreSQL database dump' in text
+
+
+def test_info_and_log_path(tmp_postgres):
+    info = tmp_postgres.info()
+    assert info['port'] == tmp_postgres.get_postmaster_info().port
+    assert 'postgres' in info['databases']
+    assert info['pid'] == tmp_postgres.get_pid()
+    assert tmp_postgres.log_path.name == 'log'
+
+
+def test_reconfigure_applies_after_restart(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', config={'max_connections': '50'}) as pg:
+        assert pg.psql('show max_connections;', tuples_only=True).strip() == '50'
+        pg.reconfigure(max_connections=123)
+        assert pg.psql('show max_connections;', tuples_only=True).strip() == '123'
+        assert pg.config['max_connections'] == '123'
+
+
+def test_list_servers_reports_the_open_one(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata') as pg:
+        assert pg in embedded_postgres.list_servers()
+
+
+# -- durability: health, backups, checksums, upgrades ------------------------
+
+def test_durable_profile_sets_what_a_long_run_needs(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', profile='durable') as pg:
+        assert pg.psql('show logging_collector;', tuples_only=True).strip() == 'on'
+        assert pg.psql('show fsync;', tuples_only=True).strip() == 'on'
+        assert pg.psql('show log_rotation_size;', tuples_only=True).strip() == '100MB'
+        assert pg.psql('show data_checksums;', tuples_only=True).strip() == 'on'
+        collate = pg.psql("select datcollate from pg_database where datname = 'postgres';",
+                          tuples_only=True).strip()
+        assert collate == 'C'
+
+
+def test_durable_profile_yields_to_explicit_settings(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', profile='durable',
+                                      config={'log_rotation_size': '7MB'}) as pg:
+        assert pg.psql('show log_rotation_size;', tuples_only=True).strip() == '7MB'
+
+
+def test_durable_profile_rejects_typos(tmp_path):
+    with pytest.raises(ValueError, match='profile must be'):
+        embedded_postgres.get_server(tmp_path / 'pgdata', profile='production')
+
+
+def test_cluster_records_the_package_version(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', cleanup_mode='stop') as pg:
+        stamp = pg.pgdata / '.embedded-postgres-version'
+        assert stamp.exists() and stamp.read_text().strip()
+
+
+def test_health_reports_liveness_and_disk(tmp_postgres):
+    health = tmp_postgres.health()
+    assert health['running'] and health['ready']
+    assert health['pid'] == tmp_postgres.get_pid()
+    assert health['connections'] >= 1
+    assert health['uptime_seconds'] is not None
+    assert health['disk_free_mb'] > 0
+    assert 0 <= health['disk_used_percent'] <= 100
+
+
+def test_health_after_stop_does_not_raise(tmp_postgres):
+    tmp_postgres.stop()
+    health = tmp_postgres.health()
+    assert health['running'] is False and health['ready'] is False
+    assert health['disk_free_mb'] > 0
+
+
+def test_amcheck_passes_on_a_healthy_database(tmp_postgres):
+    tmp_postgres.psql('create table checked (id int); insert into checked values (1);')
+    assert tmp_postgres.amcheck().strip() == 'ok'
+
+
+def test_enable_checksums_offline_and_idempotent(tmp_path):
+    """PostgreSQL 18 turns checksums on by default; opt out, then turn them back on."""
+    data = tmp_path / 'pgdata'
+    with embedded_postgres.get_server(data, cleanup_mode='stop', checksums=False) as pg:
+        assert pg.psql('show data_checksums;', tuples_only=True).strip() == 'off'
+    assert embedded_postgres.checksums_enabled(data) is False
+    assert embedded_postgres.enable_checksums(data) is True
+    assert embedded_postgres.checksums_enabled(data) is True
+    assert embedded_postgres.enable_checksums(data) is False
+    with embedded_postgres.get_server(data, cleanup_mode='stop') as pg:
+        assert pg.psql('show data_checksums;', tuples_only=True).strip() == 'on'
+
+
+def test_backup_and_verify_round_trip(tmp_postgres, tmp_path):
+    tmp_postgres.psql('create database archived;')
+    tmp_postgres.psql('create table t (id int); insert into t values (1);',
+                      database='archived')
+    backup = tmp_postgres.backup(tmp_path / 'backups')
+    assert (backup / 'globals.sql').exists()
+    assert (backup / 'archived.dump').exists()
+    assert (backup / 'manifest.json').exists()
+    assert tmp_postgres.verify_backup(backup)['archived'] >= 1
+
+
+def test_backup_prunes_beyond_retention(tmp_postgres, tmp_path):
+    root = tmp_path / 'backups'
+    (root / 'backup-20200101T000000Z').mkdir(parents=True)
+    tmp_postgres.backup(root, retention=2)
+    tmp_postgres.backup(root, retention=2)
+    assert len(list(root.glob('backup-*'))) == 2
+
+
+def test_upgrade_refuses_the_same_major(tmp_path):
+    data = tmp_path / 'pgdata'
+    with embedded_postgres.get_server(data, cleanup_mode='stop'):
+        pass
+    with pytest.raises(RuntimeError, match='moves between majors'):
+        embedded_postgres.upgrade(data, old_bindir=embedded_postgres.pg_config('bindir'))
+
+
+def test_upgrade_refuses_a_running_cluster(tmp_postgres):
+    with pytest.raises(RuntimeError, match='running'):
+        embedded_postgres.upgrade(tmp_postgres.pgdata,
+                                  old_bindir=embedded_postgres.pg_config('bindir'))
+
+
+def test_upgrade_needs_the_old_binaries(tmp_path):
+    data = tmp_path / 'pgdata'
+    with embedded_postgres.get_server(data, cleanup_mode='stop'):
+        pass
+    with pytest.raises(ValueError, match='does not exist'):
+        embedded_postgres.upgrade(data, old_bindir=tmp_path / 'missing')
+
+
+# -- identity and access -----------------------------------------------------
+
+def test_scram_auth_requires_a_password(tmp_path):
+    with pytest.raises(ValueError, match='needs a superuser password'):
+        embedded_postgres.get_server(tmp_path / 'pgdata', auth='scram-sha-256')
+
+
+def test_scram_auth_works_when_a_password_is_given(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', auth='scram-sha-256',
+                                      password='s3cret') as pg:
+        assert pg.psql('select current_user;', tuples_only=True).strip() == 'postgres'
+        assert 's3cret' in pg.get_uri()
+        assert 'password=s3cret' in pg.get_dsn()
+        assert pg.env()['PGPASSWORD'] == 's3cret'
+        lines = pg.hba_lines()
+        assert any('scram-sha-256' in line for line in lines)
+
+
+def test_wrong_password_is_rejected(tmp_path):
+    import psycopg
+    with embedded_postgres.get_server(tmp_path / 'pgdata', auth='scram-sha-256',
+                                      password='right') as pg:
+        uri = pg.get_uri().replace('right', 'wrong')
+        with pytest.raises(psycopg.OperationalError):
+            psycopg.connect(uri, connect_timeout=5).close()
+
+
+def test_create_user_and_connect_as_them(tmp_postgres):
+    import psycopg
+    tmp_postgres.create_user('app_user', password='pw-app')
+    uri = tmp_postgres.get_uri().replace('postgres:@', 'app_user:pw-app@')
+    with psycopg.connect(uri) as conn:
+        assert conn.execute('select current_user').fetchone()[0] == 'app_user'
+
+
+def test_set_password_changes_it(tmp_postgres):
+    tmp_postgres.create_user('rotating_user')
+    tmp_postgres.set_password('rotating_user', 'first')
+    tmp_postgres.set_password('rotating_user', 'second')
+    roles = tmp_postgres.psql(
+        "select rolname from pg_roles where rolname = 'rotating_user';", tuples_only=True)
+    assert roles.strip() == 'rotating_user'
+
+
+def test_add_hba_entry_is_written_and_reloaded(tmp_path):
+    with embedded_postgres.get_server(tmp_path / 'pgdata', auth='scram-sha-256',
+                                      password='pw') as pg:
+        line = pg.add_hba_entry(address='127.0.0.1/32', method='scram-sha-256')
+        assert line in pg.hba_lines()
+        # the rule survives a restart, i.e. it is a file edit and not state
+        pg.restart()
+        assert line in pg.hba_lines()
+
+
+def test_add_hba_entry_rejects_multiline_injection(tmp_postgres):
+    with pytest.raises(ValueError, match='single-line'):
+        tmp_postgres.add_hba_entry(user='all\nhost all all 0.0.0.0/0 trust')

@@ -11,6 +11,7 @@ SIGTERM, then stops the server (and deletes the cluster if it created one).
 
 import argparse
 import json
+import shlex
 import signal
 import sys
 import threading
@@ -33,6 +34,14 @@ def _parser() -> argparse.ArgumentParser:
                         help='create this database if missing and print its URI')
     parser.add_argument('--json', action='store_true',
                         help='print one JSON object on stdout')
+    parser.add_argument('--env', action='store_true',
+                        help='print PG* exports for shell tools, then keep running')
+    parser.add_argument('--extension', action='append', default=[], metavar='NAME',
+                        help='enable this extension; repeatable')
+    parser.add_argument('--port', type=int, default=None, metavar='PORT',
+                        help='TCP port')
+    parser.add_argument('--host', default=None, metavar='HOST',
+                        help='listen on HOST instead of a Unix socket')
     parser.add_argument('--print-uri', action='store_true',
                         help='print the URI and exit instead of staying in the foreground')
     return parser
@@ -54,10 +63,13 @@ def main(argv=None) -> int:
 
     with embedded_postgres.get_server(
         args.pgdata, cleanup_mode=cleanup_mode, config=_parse_config(args.config) or None,
+        preload=args.extension or None, port=args.port, host=args.host,
     ) as server:
         database = args.database
         if database is not None:
             server.create_database(database, if_not_exists=True)
+        if args.extension:
+            server.create_extensions(args.extension, database=database)
         uri = server.get_uri(database=database)
         details = {
             'uri': uri,
@@ -67,7 +79,10 @@ def main(argv=None) -> int:
             'version': server.psql('show server_version;', tuples_only=True).strip(),
         }
 
-        if args.json:
+        if args.env:
+            for key, value in server.env(database).items():
+                print(f'export {key}={shlex.quote(value)}', flush=True)
+        elif args.json:
             print(json.dumps(details), flush=True)
         else:
             print(uri, flush=True)
