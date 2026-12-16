@@ -44,6 +44,10 @@ endif
 # needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
 # MinGW has no rpath concept, and macos_relink drops absolute rpaths again.
 POSTGIS_RPATH := $(if $(IS_MSYS),,-Wl$(comma)-rpath$(comma)$(PWD_NATIVE)/deps/lib)
+# MinGW has no netinet/in.h; PostgreSQL provides shims for the server-side
+# POSIX headers under include/server/port/win32 and adds that directory when
+# building its own code (and AGE does too). PostGIS does not, so pass it.
+POSTGIS_CPPFLAGS := $(if $(IS_MSYS),-I$(INSTALL_PREFIX)/include/server/port/win32)
 
 # Debug symbols are a large share of what the build produces (postgres alone
 # carries ~1 MB of DWARF), and nothing in the wheel is meant to be debugged.
@@ -585,7 +589,7 @@ $(POSTGIS_SRC)/configure: $(POSTGIS_SRC).tar.gz
 # `make install` tries /usr/local/share/man and fails. Nothing in the wheel
 # needs them, so the recipe deletes the directory again.
 $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DEPS_PREFIX)/.proj $(DEPS_PREFIX)/.libxml2 $(DEPS_PREFIX)/.jsonc
-	cd $(POSTGIS_SRC) && LDFLAGS="-L$(DEPS_PREFIX)/lib $(POSTGIS_RPATH)" ./configure \
+	cd $(POSTGIS_SRC) && CPPFLAGS="$(POSTGIS_CPPFLAGS)" LDFLAGS="-L$(DEPS_PREFIX)/lib $(POSTGIS_RPATH)" ./configure \
 		--prefix=$(INSTALL_PREFIX) \
 		--with-pgconfig=$(INSTALL_PREFIX)/bin/pg_config \
 		--with-geosconfig=$(DEPS_PREFIX)/bin/geos-config \
