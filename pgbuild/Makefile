@@ -416,8 +416,11 @@ SQLITE_URL := https://sqlite.org/2025/sqlite-amalgamation-$(SQLITE_VERSION).zip
 SQLITE_DIR := sqlite-amalgamation-$(SQLITE_VERSION)
 SQLITE_CC := $(shell command -v cc 2>/dev/null || command -v gcc)
 # -lm: shell.c calls ceil/floor; glibc only gained them in libc with 2.34, and
-# manylinux_2_28 still has the older split. macOS folds libm into libSystem.
-SQLITE_SHELL_LIBS := $(if $(filter Darwin,$(shell uname -s)),,-ldl -lpthread -lm)
+# manylinux_2_28 still has the older split. -ldl/-lpthread are Linux-only:
+# MinGW has no libdl (and needs no -lpthread), macOS folds all three into
+# libSystem.
+SQLITE_SHELL_LIBS := $(if $(filter Linux,$(shell uname -s)),-ldl -lpthread)
+SQLITE_SHELL_LIBS += $(if $(filter Darwin,$(shell uname -s)),,-lm)
 
 $(SQLITE_DIR).zip:
 	curl -L -o $@ $(SQLITE_URL)
