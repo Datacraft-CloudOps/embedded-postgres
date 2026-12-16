@@ -4,19 +4,20 @@
 # Since PostgreSQL 17 the release tarballs no longer carry pre-generated
 # parser/scanner sources, so Bison (>= 2.3) and Flex are required on every
 # platform, next to Perl and a C compiler. The geo stack adds CMake (GEOS,
-# PROJ, PostGIS, pgRouting, h3 are CMake projects), a C++ compiler (GEOS and
-# PROJ are C++) and unzip (the SQLite amalgamation PROJ needs is a zip).
+# PROJ, PostGIS, pgRouting, h3 are CMake projects) and a C++ compiler (GEOS
+# and PROJ are C++). (The SQLite amalgamation zip is extracted with Python,
+# which every build platform already has.)
 #
 #   Linux   — runs inside cibuildwheel's manylinux container (AlmaLinux 8 based
-#             for manylinux_2_28); bison/flex/cmake/unzip are not preinstalled
+#             for manylinux_2_28); bison/flex/cmake are not preinstalled
 #             there, and g++ arrives under the name gcc-c++ on dnf systems.
 #   macOS   — Xcode command line tools ship bison 2.3, flex 2.6 and clang++;
-#             cmake and unzip come from the runner image.
+#             cmake comes from the runner image.
 #   Windows — handled in the workflow: winflexbison3 via Chocolatey, exported
 #             to configure as BISON=win_bison FLEX=win_flex.
 set -euo pipefail
 
-REQUIRED=(bison flex perl cmake unzip g++)
+REQUIRED=(bison flex perl cmake g++)
 
 missing=()
 for tool in "${REQUIRED[@]}"; do
@@ -31,7 +32,7 @@ for tool in "${REQUIRED[@]}"; do
 done
 
 if [ ${#missing[@]} -eq 0 ]; then
-    echo "prepare: bison, flex, perl, cmake, unzip and g++ present"
+    echo "prepare: bison, flex, perl, cmake and g++ present"
     exit 0
 fi
 

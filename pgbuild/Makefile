@@ -422,8 +422,13 @@ SQLITE_SHELL_LIBS := $(if $(filter Darwin,$(shell uname -s)),,-ldl -lpthread -lm
 $(SQLITE_DIR).zip:
 	curl -L -o $@ $(SQLITE_URL)
 
+# Python extracts the zip: it is present everywhere we build (cibuildwheel
+# runs it, the manylinux image ships it), while unzip is absent from Git Bash
+# on the Windows runners.
+PYTHON := $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null)
+
 $(SQLITE_DIR)/sqlite3.c: $(SQLITE_DIR).zip
-	unzip -q -o $(SQLITE_DIR).zip
+	$(PYTHON) -m zipfile -e $(SQLITE_DIR).zip .
 
 $(DEPS_PREFIX)/.sqlite3: $(SQLITE_DIR)/sqlite3.c
 	mkdir -p $(DEPS_PREFIX)/include $(DEPS_PREFIX)/lib $(DEPS_PREFIX)/bin
