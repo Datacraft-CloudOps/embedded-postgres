@@ -102,8 +102,10 @@ $(POSTGRES_SRC).tar.gz:
 
 ## extract
 $(POSTGRES_SRC)/configure: $(POSTGRES_SRC).tar.gz
-	tar xzf $(POSTGRES_SRC).tar.gz
-	touch $(POSTGRES_SRC)/configure
+	# Extract only once: a cached tree already has the sources, and
+	# re-extracting over it is slow (and once hung under Windows tar).
+	test -f $@ || tar xzf $(POSTGRES_SRC).tar.gz
+	touch $@
 
 ## configure
 $(POSTGRES_BLD)/config.status: $(POSTGRES_SRC)/configure
@@ -146,7 +148,7 @@ $(PGVECTOR_DIR).tar.gz:
 $(PGVECTOR_DIR)/Makefile: $(PGVECTOR_DIR).tar.gz
 	# tar extract into pgvector-$(PGVECTOR_TAG)
 	mkdir -p $(PGVECTOR_DIR)
-	tar xzf $(PGVECTOR_DIR).tar.gz -C $(PGVECTOR_DIR) --strip-components=1
+	test -f $(PGVECTOR_DIR)/Makefile || tar xzf $(PGVECTOR_DIR).tar.gz -C $(PGVECTOR_DIR) --strip-components=1
 	touch $(PGVECTOR_DIR)/Makefile
 
 $(INSTALL_PREFIX)/lib/vector.so: $(PGVECTOR_DIR)/Makefile $(PG_BIN)
@@ -468,7 +470,8 @@ $(LIBXML2_SRC).tar.xz:
 	curl -L -o $@ $(LIBXML2_URL)
 
 $(LIBXML2_SRC)/CMakeLists.txt: $(LIBXML2_SRC).tar.xz
-	tar xJf $(LIBXML2_SRC).tar.xz
+	test -f $@ || tar xJf $(LIBXML2_SRC).tar.xz
+	touch $@
 
 $(DEPS_PREFIX)/.libxml2: $(LIBXML2_SRC)/CMakeLists.txt
 	cmake -S $(LIBXML2_SRC) -B $(LIBXML2_SRC)/build $(CMAKE_GENERATOR) \
@@ -532,7 +535,8 @@ $(GEOS_SRC).tar.bz2:
 	curl -L -o $@ $(GEOS_URL)
 
 $(GEOS_SRC)/CMakeLists.txt: $(GEOS_SRC).tar.bz2
-	tar xjf $(GEOS_SRC).tar.bz2
+	test -f $@ || tar xjf $(GEOS_SRC).tar.bz2
+	touch $@
 
 $(DEPS_PREFIX)/.geos: $(GEOS_SRC)/CMakeLists.txt
 	cmake -S $(GEOS_SRC) -B $(GEOS_SRC)/build $(CMAKE_GENERATOR) \
@@ -554,7 +558,8 @@ $(PROJ_SRC).tar.gz:
 	curl -L -o $@ $(PROJ_URL)
 
 $(PROJ_SRC)/CMakeLists.txt: $(PROJ_SRC).tar.gz
-	tar xzf $(PROJ_SRC).tar.gz
+	test -f $@ || tar xzf $(PROJ_SRC).tar.gz
+	touch $@
 
 $(DEPS_PREFIX)/.proj: $(PROJ_SRC)/CMakeLists.txt $(DEPS_PREFIX)/.sqlite3
 	cmake -S $(PROJ_SRC) -B $(PROJ_SRC)/build $(CMAKE_GENERATOR) \
@@ -584,7 +589,8 @@ $(POSTGIS_SRC).tar.gz:
 	curl -L -o $@ $(POSTGIS_URL)
 
 $(POSTGIS_SRC)/configure: $(POSTGIS_SRC).tar.gz
-	tar xzf $(POSTGIS_SRC).tar.gz
+	test -f $@ || tar xzf $(POSTGIS_SRC).tar.gz
+	touch $@
 
 # PostGIS's configure link-tests against the deps prefix; the test binary
 # needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
@@ -680,7 +686,7 @@ $(PGR_TARBALL):
 
 $(PGR_DIR)/CMakeLists.txt: $(PGR_TARBALL)
 	mkdir -p $(PGR_DIR)
-	tar xzf $(PGR_TARBALL) -C $(PGR_DIR) --strip-components=1
+	test -f $(PGR_DIR)/CMakeLists.txt || tar xzf $(PGR_TARBALL) -C $(PGR_DIR) --strip-components=1
 	touch $(PGR_DIR)/CMakeLists.txt
 
 $(BOOST_TARBALL):
@@ -694,7 +700,7 @@ $(BOOST_TARBALL):
 # libraries nest: libs/numeric/conversion/include/boost holds the
 # boost/numeric/conversion headers pgRouting's geometry headers include.
 $(BOOST_DIR)/.headers: $(BOOST_TARBALL)
-	tar xJf $(BOOST_TARBALL)
+	test -d $(BOOST_DIR)/libs || tar xJf $(BOOST_TARBALL)
 	mkdir -p $(BOOST_DIR)/boost
 	find $(BOOST_DIR)/libs -type d -path '*/include/boost' | while read -r d; do \
 		cp -R "$$d/." "$(BOOST_DIR)/boost/"; \
@@ -734,7 +740,7 @@ $(H3_TARBALL):
 
 $(H3_DIR)/CMakeLists.txt: $(H3_TARBALL)
 	mkdir -p $(H3_DIR)
-	tar xzf $(H3_TARBALL) -C $(H3_DIR) --strip-components=1
+	test -f $(H3_DIR)/CMakeLists.txt || tar xzf $(H3_TARBALL) -C $(H3_DIR) --strip-components=1
 	touch $(H3_DIR)/CMakeLists.txt
 
 # CMake finds PostgreSQL through pg_config; the H3 core library is linked in

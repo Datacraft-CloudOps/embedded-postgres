@@ -20,7 +20,9 @@ jobs:
   build_wheels:
     name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # Windows is the slowest: a cold host build plus the full pytest suite
+    # (each test starts and stops a server) fits in 120 minutes only just.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
