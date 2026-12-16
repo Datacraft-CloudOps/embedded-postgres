@@ -86,8 +86,15 @@ define linux_relink
 	fi
 endef
 
+# minimal = smallest wheel (no upgrade paths); upgradable = every path into
+# the version we ship; full = everything upstream installed.
+PRUNE_MODE ?= upgradable
+
 .PHONY: all
 all: postgres pgvector age pgxs-exts postgis pgrouting h3 pg_uuidv7
+	# Migration scripts for versions this package never shipped cannot run
+	# against a cluster it created; they are a third of share/extension.
+	$(or $(PYTHON),python3) $(CURDIR)/prune_install.py --root $(INSTALL_PREFIX) --mode $(PRUNE_MODE)
 	$(call strip_binaries)
 	$(call linux_relink)
 
