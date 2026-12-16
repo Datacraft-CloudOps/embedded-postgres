@@ -621,7 +621,7 @@ $(INSTALL_PREFIX)/share/extension/postgis.control: $(POSTGIS_SRC)/config.status
 	# Configure recorded Git Bash's SHELL (a path with a space) in every
 	# generated Makefile and libtool script, and recipes use it unquoted.
 	if [ -n "$(IS_MSYS)" ]; then \
-		find $(POSTGIS_SRC) -name Makefile -exec sed -i.bak 's|^SHELL = .*|SHELL = /bin/bash|' {} +; \
+		find $(POSTGIS_SRC) -name Makefile -exec sed -i.bak -e 's|^SHELL = .*|SHELL = /bin/bash|' -e 's|$$(SHELL)|/bin/bash|g' {} +; \
 		find $(POSTGIS_SRC) -name libtool -exec sed -i.bak 's|^SHELL=.*|SHELL="/bin/bash"|' {} +; \
 	fi
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && SHELL=/bin/bash $(MAKE) -C $(POSTGIS_SRC)
