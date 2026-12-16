@@ -488,8 +488,14 @@ $(JSONC_TARBALL):
 	curl -L -o $@ $(JSONC_URL)
 
 $(JSONC_DIR)/CMakeLists.txt: $(JSONC_TARBALL)
+	rm -rf $(JSONC_DIR)
 	mkdir -p $(JSONC_DIR)
-	tar xzf $(JSONC_TARBALL) -C $(JSONC_DIR) --strip-components=1
+	# The tarball has symlinks under tests/ (a file pointing at another).
+	# Windows without symlink rights cannot create them and tar exits
+	# nonzero even though every regular file was extracted; json-c's tests
+	# are not built here, so tolerate that -- but not a missing build file.
+	tar xzf $(JSONC_TARBALL) -C $(JSONC_DIR) --strip-components=1 || true
+	test -f $(JSONC_DIR)/CMakeLists.txt
 	touch $(JSONC_DIR)/CMakeLists.txt
 
 $(DEPS_PREFIX)/.jsonc: $(JSONC_DIR)/CMakeLists.txt
