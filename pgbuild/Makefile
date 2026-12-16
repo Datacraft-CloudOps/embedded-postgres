@@ -613,9 +613,13 @@ $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DE
 # and sfcgal sub-makes in parallel, and they race on shared .tmp files
 # ("grep: rtpostgis.sql.tmp: No such file or directory") even with raster,
 # topology and sfcgal disabled.
+# SHELL=/bin/bash: on Git Bash the inherited SHELL is
+# "C:/Program Files/Git/usr/bin/sh.exe", native make prefers it over the
+# makefile value, and libtool's install commands use it unquoted -- the space
+# splits the command ("C:/Program: No such file or directory").
 $(INSTALL_PREFIX)/share/extension/postgis.control: $(POSTGIS_SRC)/config.status
-	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC)
-	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGIS_SRC) install
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && SHELL=/bin/bash $(MAKE) -C $(POSTGIS_SRC)
+	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && SHELL=/bin/bash $(MAKE) -C $(POSTGIS_SRC) install
 	rm -rf $(INSTALL_PREFIX)/share/man
 	# Without SFCGAL the sfcgal module still compiles and installs a stub, but
 	# no postgis_sfcgal.control is written, so it can never be created by
