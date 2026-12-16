@@ -117,7 +117,12 @@ $(POSTGRES_BLD)/src/bin/initdb/initdb: $(POSTGRES_BLD)/config.status
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGRES_BLD) -j$(JOBS) world-bin
 
 ## install to INSTALL_PREFIX
-$(INSTALL_PREFIX)/bin/postgres: $(POSTGRES_BLD)/config.status
+# The installed server binary, as a prerequisite for everything below. On
+# Windows it is postgres.exe, and a literal `postgres` never exists -- which
+# made every extension look out of date on the next make.
+PG_BIN := $(INSTALL_PREFIX)/bin/$(if $(IS_MSYS),postgres.exe,postgres)
+
+$(PG_BIN): $(POSTGRES_BLD)/config.status
 	mkdir -p $(INSTALL_PREFIX)
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS && $(MAKE) -C $(POSTGRES_BLD) -j$(JOBS) install-world-bin
 	@test -f '$(INSTALL_PREFIX)/share/timezone/UTC' || { echo 'timezone database missing from $(INSTALL_PREFIX)/share — zic wrote elsewhere'; exit 1; }
@@ -128,7 +133,7 @@ $(INSTALL_PREFIX)/bin/postgres: $(POSTGRES_BLD)/config.status
 	@if [ "$$(uname -o 2>/dev/null)" = "Msys" ] || [ "$$(uname -s | cut -c1-5)" = "MINGW" ]; then 		gccdir=$$(dirname "$$(command -v gcc)"); 		for dll in libwinpthread-1.dll libgcc_s_seh-1.dll libstdc++-6.dll zlib1.dll; do 			[ -f "$$gccdir/$$dll" ] && cp -v "$$gccdir/$$dll" '$(INSTALL_PREFIX)/bin/'; 		done; true; 	fi
 
 .PHONY: postgres
-postgres: $(INSTALL_PREFIX)/bin/postgres
+postgres: $(PG_BIN)
 
 ### pgvector
 PGVECTOR_TAG := v0.8.6
@@ -144,7 +149,7 @@ $(PGVECTOR_DIR)/Makefile: $(PGVECTOR_DIR).tar.gz
 	tar xzf $(PGVECTOR_DIR).tar.gz -C $(PGVECTOR_DIR) --strip-components=1
 	touch $(PGVECTOR_DIR)/Makefile
 
-$(INSTALL_PREFIX)/lib/vector.so: $(PGVECTOR_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/lib/vector.so: $(PGVECTOR_DIR)/Makefile $(PG_BIN)
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(PGVECTOR_DIR) -j$(JOBS) \
@@ -197,57 +202,66 @@ endif
 # cypher_parser.c's type_map and the keyword list must agree) and spell the
 # type out. Idempotent seds, applied only on Windows.
 ifeq ($(IS_MSYS),1)
-$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
-	sed -i.bak \
-		-e 's/%token <string> DECIMAL STRING/%token <string> DECIMAL AGE_STRING/' \
-		-e 's/%token <character> CHAR/%token <character> AGE_CHAR/' \
-		-e 's/DELETE DESC DESCENDING/AGE_DELETE DESC DESCENDING/' \
-		-e 's/detach_opt DELETE expr_list/detach_opt AGE_DELETE expr_list/' \
-		-e 's/| DELETE /| AGE_DELETE /' \
-		-e 's/^    | STRING$$/    | AGE_STRING/' \
-		-e 's/    uint nlen = 0;/    unsigned int nlen = 0;/' \
-		-e 's/^                 CALL CASE/                 AGE_CALL CASE/' \
-		-e 's/^                 IN IS/                 AGE_IN IS/' \
-		-e 's/OPERATOR OPTIONAL OR/OPERATOR AGE_OPTIONAL OR/' \
-		-e 's/^%nonassoc IN IS/%nonassoc AGE_IN IS/' \
-		-e 's/^    CALL expr_func_norm/    AGE_CALL expr_func_norm/' \
-		-e 's/| CALL expr_var/| AGE_CALL expr_var/' \
-		-e 's/| CALL expr_func_norm YIELD/| AGE_CALL expr_func_norm YIELD/g' \
-		-e 's/^    OPTIONAL$$/    AGE_OPTIONAL/' \
-		-e 's/ IN expr/ AGE_IN expr/g' \
-		-e 's/| CALL       {/| AGE_CALL       {/' \
-		-e 's/| IN         {/| AGE_IN         {/' \
-		-e 's/| OPTIONAL   {/| AGE_OPTIONAL   {/' \
-		$(AGE_DIR)/src/backend/parser/cypher_gram.y
-	sed -i.bak -e 's/^        STRING,/        AGE_STRING,/' -e 's/^        CHAR,/        AGE_CHAR,/' \
-		$(AGE_DIR)/src/backend/parser/cypher_parser.c
-	sed -i.bak \
-		-e 's/PG_KEYWORD("delete", DELETE,/PG_KEYWORD("delete", AGE_DELETE,/' \
-		-e 's/PG_KEYWORD("call", CALL,/PG_KEYWORD("call", AGE_CALL,/' \
-		-e 's/PG_KEYWORD("in", IN,/PG_KEYWORD("in", AGE_IN,/' \
-		-e 's/PG_KEYWORD("optional", OPTIONAL,/PG_KEYWORD("optional", AGE_OPTIONAL,/' \
-		$(AGE_DIR)/src/include/parser/cypher_kwlist.h
+$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(PG_BIN)
+	# Each patch is guarded by a marker it introduces, so a repeated make
+	# (the workflow builds on the host and cibuildwheel builds again) is a
+	# no-op instead of prefixing AGE_DELETE into AGE_AGE_DELETE.
+	if ! grep -q AGE_STRING $(AGE_DIR)/src/backend/parser/cypher_gram.y; then \
+		sed -i.bak \
+			-e 's/%token <string> DECIMAL STRING/%token <string> DECIMAL AGE_STRING/' \
+			-e 's/%token <character> CHAR/%token <character> AGE_CHAR/' \
+			-e 's/DELETE DESC DESCENDING/AGE_DELETE DESC DESCENDING/' \
+			-e 's/detach_opt DELETE expr_list/detach_opt AGE_DELETE expr_list/' \
+			-e 's/| DELETE /| AGE_DELETE /' \
+			-e 's/^    | STRING$$/    | AGE_STRING/' \
+			-e 's/    uint nlen = 0;/    unsigned int nlen = 0;/' \
+			-e 's/^                 CALL CASE/                 AGE_CALL CASE/' \
+			-e 's/^                 IN IS/                 AGE_IN IS/' \
+			-e 's/OPERATOR OPTIONAL OR/OPERATOR AGE_OPTIONAL OR/' \
+			-e 's/^%nonassoc IN IS/%nonassoc AGE_IN IS/' \
+			-e 's/^    CALL expr_func_norm/    AGE_CALL expr_func_norm/' \
+			-e 's/| CALL expr_var/| AGE_CALL expr_var/' \
+			-e 's/| CALL expr_func_norm YIELD/| AGE_CALL expr_func_norm YIELD/g' \
+			-e 's/^    OPTIONAL$$/    AGE_OPTIONAL/' \
+			-e 's/ IN expr/ AGE_IN expr/g' \
+			-e 's/| CALL       {/| AGE_CALL       {/' \
+			-e 's/| IN         {/| AGE_IN         {/' \
+			-e 's/| OPTIONAL   {/| AGE_OPTIONAL   {/' \
+			$(AGE_DIR)/src/backend/parser/cypher_gram.y; \
+		sed -i.bak -e 's/^        STRING,/        AGE_STRING,/' -e 's/^        CHAR,/        AGE_CHAR,/' \
+			$(AGE_DIR)/src/backend/parser/cypher_parser.c; \
+		sed -i.bak \
+			-e 's/PG_KEYWORD("delete", DELETE,/PG_KEYWORD("delete", AGE_DELETE,/' \
+			-e 's/PG_KEYWORD("call", CALL,/PG_KEYWORD("call", AGE_CALL,/' \
+			-e 's/PG_KEYWORD("in", IN,/PG_KEYWORD("in", AGE_IN,/' \
+			-e 's/PG_KEYWORD("optional", OPTIONAL,/PG_KEYWORD("optional", AGE_OPTIONAL,/' \
+			$(AGE_DIR)/src/include/parser/cypher_kwlist.h; \
+	fi
 	rm -f $(AGE_DIR)/src/backend/parser/cypher_gram.y.bak \
 		$(AGE_DIR)/src/backend/parser/cypher_parser.c.bak \
 		$(AGE_DIR)/src/include/parser/cypher_kwlist.h.bak
 	# agtype.c's age_timestamp() uses clock_gettime, which MinGW's time.h
 	# does not declare; fall back to GetSystemTimeAsFileTime on Windows.
-	sed -i.bak \
-		-e 's|    clock_gettime(CLOCK_REALTIME, &ts);|#ifdef WIN32\n    { FILETIME ft; unsigned long long t; GetSystemTimeAsFileTime(\&ft); memcpy(\&t, \&ft, sizeof(t)); ts.tv_sec = (time_t)((t - 116444736000000000ULL) / 10000000ULL); ts.tv_nsec = (long)((t % 10000000ULL) * 100ULL); }\n#else\n    clock_gettime(CLOCK_REALTIME, \&ts);\n#endif|' \
-		$(AGE_DIR)/src/backend/utils/adt/agtype.c
+	if ! grep -q GetSystemTimeAsFileTime $(AGE_DIR)/src/backend/utils/adt/agtype.c; then \
+		sed -i.bak \
+			-e 's|    clock_gettime(CLOCK_REALTIME, &ts);|#ifdef WIN32\n    { FILETIME ft; unsigned long long t; GetSystemTimeAsFileTime(\&ft); memcpy(\&t, \&ft, sizeof(t)); ts.tv_sec = (time_t)((t - 116444736000000000ULL) / 10000000ULL); ts.tv_nsec = (long)((t % 10000000ULL) * 100ULL); }\n#else\n    clock_gettime(CLOCK_REALTIME, \&ts);\n#endif|' \
+			$(AGE_DIR)/src/backend/utils/adt/agtype.c; \
+	fi
 	rm -f $(AGE_DIR)/src/backend/utils/adt/agtype.c.bak
 	# age_load.c uses realpath(), which MinGW does not have; resolve with
 	# GetFullPathNameA instead (strdup to match the free() at the call sites).
-	sed -i.bak \
-		-e 's|    resolved = realpath(path, NULL);|#ifdef WIN32\n    { char buf[PATH_MAX]; DWORD n = GetFullPathNameA(path, sizeof(buf), buf, NULL); resolved = (n > 0 \&\& n < sizeof(buf)) ? strdup(buf) : NULL; }\n#else\n    resolved = realpath(path, NULL);\n#endif|' \
-		$(AGE_DIR)/src/backend/utils/load/age_load.c
+	if ! grep -q GetFullPathNameA $(AGE_DIR)/src/backend/utils/load/age_load.c; then \
+		sed -i.bak \
+			-e 's|    resolved = realpath(path, NULL);|#ifdef WIN32\n    { char buf[PATH_MAX]; DWORD n = GetFullPathNameA(path, sizeof(buf), buf, NULL); resolved = (n > 0 \&\& n < sizeof(buf)) ? strdup(buf) : NULL; }\n#else\n    resolved = realpath(path, NULL);\n#endif|' \
+			$(AGE_DIR)/src/backend/utils/load/age_load.c; \
+	fi
 	rm -f $(AGE_DIR)/src/backend/utils/load/age_load.c.bak
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
 		&& $(MAKE) -C $(AGE_DIR) install BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)'
 else
-$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/lib/$(AGE_LIB): $(AGE_DIR)/Makefile $(PG_BIN)
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(AGE_DIR) BISON=$(AGE_BISON) BISONFLAGS='$(AGE_BISONFLAGS)' \
@@ -268,7 +282,7 @@ $(1)_REPO := $(2)
 $(1)_REF := $(3)
 $$($(1)_DIR)/Makefile:
 	git clone --depth 1 --branch '$$($(1)_REF)' https://github.com/$$($(1)_REPO).git $$($(1)_DIR)
-$(INSTALL_PREFIX)/share/extension/$(4).control: $$($(1)_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/share/extension/$(4).control: $$($(1)_DIR)/Makefile $(PG_BIN)
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $$(MAKE) -C $$($(1)_DIR) PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config $(5) \
@@ -304,7 +318,7 @@ $(eval $(call pgxs_ext,pg_uuidv7,fboulnois/pg_uuidv7,v1.8.0,pg_uuidv7))
 ip4r_DIR := ip4r-src
 ip4r-src/Makefile:
 	git clone --depth 1 --branch '2.0.2' https://github.com/petere/ip4r.git ip4r-src
-$(INSTALL_PREFIX)/share/extension/ip4r.control: ip4r-src/Makefile $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/share/extension/ip4r.control: ip4r-src/Makefile $(PG_BIN)
 	sed -i.bak -e 's/FALSE/false/g' -e 's/TRUE/true/g' ip4r-src/*.c ip4r-src/*.h
 	# MinGW's headers have no ffs(); GCC's __builtin_ffs is the same function.
 	# Every header that uses it (ip4r_funcs.h, ip6r_funcs.h, ...) is patched.
@@ -725,7 +739,7 @@ $(H3_DIR)/CMakeLists.txt: $(H3_TARBALL)
 
 # CMake finds PostgreSQL through pg_config; the H3 core library is linked in
 # statically, so h3.so carries no extra runtime dependency.
-$(INSTALL_PREFIX)/share/extension/h3.control: $(H3_DIR)/CMakeLists.txt $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/share/extension/h3.control: $(H3_DIR)/CMakeLists.txt $(PG_BIN)
 	cmake -S $(H3_DIR) -B $(H3_BUILD) $(CMAKE_GENERATOR) \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DPostgreSQL_CONFIG=$(INSTALL_PREFIX)/bin/pg_config
