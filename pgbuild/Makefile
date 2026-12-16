@@ -40,15 +40,6 @@ SDKROOT := $(if $(wildcard $(SDKROOT)),$(SDKROOT),$(shell env -u SDKROOT xcrun -
 export SDKROOT
 endif
 
-# PostGIS's configure link-tests against the deps prefix; the test binary
-# needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
-# MinGW has no rpath concept, and macos_relink drops absolute rpaths again.
-POSTGIS_RPATH := $(if $(IS_MSYS),,-Wl$(comma)-rpath$(comma)$(PWD_NATIVE)/deps/lib)
-# MinGW has no netinet/in.h; PostgreSQL provides shims for the server-side
-# POSIX headers under include/server/port/win32 and adds that directory when
-# building its own code (and AGE does too). PostGIS does not, so pass it.
-POSTGIS_CPPFLAGS := $(if $(IS_MSYS),-I$(INSTALL_PREFIX)/include/server/port/win32)
-
 # Debug symbols are a large share of what the build produces (postgres alone
 # carries ~1 MB of DWARF), and nothing in the wheel is meant to be debugged.
 # `strip -x` drops locals and debug info but keeps the external symbols
@@ -580,6 +571,17 @@ $(POSTGIS_SRC).tar.gz:
 
 $(POSTGIS_SRC)/configure: $(POSTGIS_SRC).tar.gz
 	tar xzf $(POSTGIS_SRC).tar.gz
+
+# PostGIS's configure link-tests against the deps prefix; the test binary
+# needs a runpath to find libgeos.so (libgeos_c's dependency) at link time.
+# MinGW has no rpath concept, and macos_relink drops absolute rpaths again.
+POSTGIS_RPATH := $(if $(IS_MSYS),,-Wl$(comma)-rpath$(comma)$(DEPS_PREFIX)/lib)
+# Windows: MinGW has no netinet/in.h; PostgreSQL provides shims for the
+# server-side POSIX headers under include/server/port/win32 and adds that
+# directory when building its own code (AGE does too), but PostGIS does not.
+# xml2-config prints a POSIX-style -I/d/a/... path that MinGW gcc cannot
+# resolve, so the native libxml2 include directory is passed explicitly.
+POSTGIS_CPPFLAGS := $(if $(IS_MSYS),-I$(INSTALL_PREFIX)/include/server/port/win32 -I$(DEPS_PREFIX)/include/libxml2)
 
 # PostGIS installs its extension where pg_config points, but the shapefile CLI
 # tools (pgsql2shp/shp2pgsql) and the man pages go to `prefix`, which defaults
