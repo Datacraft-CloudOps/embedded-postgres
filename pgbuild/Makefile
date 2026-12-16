@@ -591,7 +591,10 @@ POSTGIS_CPPFLAGS := $(if $(IS_MSYS),-I$(INSTALL_PREFIX)/include/server/port/win3
 # `make install` tries /usr/local/share/man and fails. Nothing in the wheel
 # needs them, so the recipe deletes the directory again.
 $(POSTGIS_SRC)/config.status: $(POSTGIS_SRC)/configure $(DEPS_PREFIX)/.geos $(DEPS_PREFIX)/.proj $(DEPS_PREFIX)/.libxml2 $(DEPS_PREFIX)/.jsonc
-	cd $(POSTGIS_SRC) && CPPFLAGS="$(POSTGIS_CPPFLAGS)" LDFLAGS="-L$(DEPS_PREFIX)/lib $(POSTGIS_RPATH)" ./configure \
+	# SHELL: on Git Bash the inherited SHELL is "C:/Program Files/Git/usr/bin/sh.exe",
+	# and libtool installs invoke it unquoted, so the space in the path splits the
+	# command ("C:/Program: No such file or directory"). Record a space-free one.
+	cd $(POSTGIS_SRC) && SHELL=$(SHELL) CPPFLAGS="$(POSTGIS_CPPFLAGS)" LDFLAGS="-L$(DEPS_PREFIX)/lib $(POSTGIS_RPATH)" ./configure \
 		--prefix=$(INSTALL_PREFIX) \
 		--with-pgconfig=$(INSTALL_PREFIX)/bin/pg_config \
 		--with-geosconfig=$(DEPS_PREFIX)/bin/geos-config \
